@@ -766,6 +766,16 @@ few scripted files. Check how many files actually moved before writing a dramati
 rewritten tests, not browser change. Large consistent moves are real; single-subtest
 deltas need `--aligned` before you trust them.
 
+**The two runs can also differ because of the MACHINE.** Pref channel defaults and WPT
+revisions are the two mechanisms above; the third is the environment, and nothing in the
+artifact records it. A pref whose value is `2`/autodetect — `dom.w3c_touch_events.enabled`
+is the live example — makes results depend on what hardware the runner reported, so
+`Touch is not defined` becoming defined across four files, with identical subtest totals,
+can be two different CI machines rather than a Gecko change. The tell is that the vendor
+changelog has **nothing** for it: not disqualifying on its own (plenty ships without a
+matching bug summary), but a cluster that moved with no pref flip, no test change *and* no
+bug is one instrument agreeing with itself. Say what moved, not that a feature arrived.
+
 **One feature moves several areas.** CSS Typed OM landing also fixed MathML
 `attributeStyleMap` tests and added container-query unit factories. Group by feature, not
 by directory, or you'll report one change three times.

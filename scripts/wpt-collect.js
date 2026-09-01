@@ -100,10 +100,19 @@ const CHANNEL_ALIASES = { nightly: 'experimental', release: 'stable', tp: 'exper
 const CHANNELS = new Set(['stable', 'beta', 'experimental']);
 
 // How many recent runs to consider when looking for a complete one.
-const RUN_CANDIDATES = 5;
+// Kept >= MAX_SUMMARY_PROBES: widening this is one cheap /api/runs call, and a
+// window narrower than the probe budget silently caps the probes. A retrigger
+// burst put 5 partial runs at the top of the list (firefox 156.0a1, 2026-08-27),
+// which exhausted a 5-run window before a single probe was spent.
+const RUN_CANDIDATES = 15;
 // A version-pinned spec has to look further back, since a shipped version may be
-// weeks of runs behind the newest.
-const VERSION_RUN_CANDIDATES = 200;
+// weeks of runs behind the newest. Sized for the densest channel: Chrome's
+// experimental line publishes ~18 runs/day, so a version that stopped building two
+// weeks ago (chrome 153, last run 2026-08-19) sits ~250 runs back and was missed
+// entirely at 200 — the error then reads "No runs found", i.e. indistinguishable
+// from a version that never ran at all. Widening is one /api/runs call, not a
+// summary download, so it is cheap; the per-probe cost is MAX_SUMMARY_PROBES below.
+const VERSION_RUN_CANDIDATES = 600;
 // Separate from the search window above: widening the search is one cheap
 // /api/runs call, but every probe is a ~20MB summary download.
 // Raised from 5: a nightly that has just merged to the next version attracts a

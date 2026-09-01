@@ -386,6 +386,27 @@ function verdictFor(per, { milestones = null, targetVersion = null } = {}) {
 
   if (offWhenShipped && !onWhenShipped.length && onInNightly) return 'nightly-only';
   if (!gated && onWhenShipped.length && onWhenShipped.length === shippedRepos.length) {
+    // On everywhere is TWO different facts, and only one of them is news.
+    //
+    //   central=true beta=true release=@IS_NIGHTLY_BUILD@  -> flipped during this cycle
+    //   central=true beta=true release=true                -> already on BEFORE this cycle
+    //
+    // mozilla-release holds the PREVIOUS version, so a pref already on there describes a
+    // feature that shipped in an earlier release. Both signatures were labelled "on by
+    // default", and on the 155->156 pass that made `dom.forms.colorspace.enabled` — on since
+    // 149 — read as a 156 feature and reach a headline. The diff moved for a different
+    // reason (the companion `dom.forms.alpha.enabled`, which IS nightly-gated).
+    //
+    // This is NOT a discount: users have the feature. It is a reframe. Movement in an
+    // already-shipped area is a BUG FIX to it, so name the fix and its bug rather than
+    // announcing the feature's arrival — `layout.css.text-box.enabled` has this exact
+    // signature and its 27 moved reftests are real news, as fixes.
+    const rel = per['mozilla-release'];
+    const relHeld = milestones && milestones['mozilla-release'];
+    if (rel && rel.shipped === true && !rel.gated
+      && relHeld != null && targetVersion != null && relHeld < targetVersion) {
+      return 'already-shipped';
+    }
     return 'shipped';
   }
   if (gated) return 'nightly-only';
@@ -395,13 +416,15 @@ function verdictFor(per, { milestones = null, targetVersion = null } = {}) {
 /** Does this verdict mean a user of the shipped channel does NOT have the feature? */
 function discount(verdict) {
   // A platform split ships somewhere, so it is not discountable wholesale — it needs a
-  // sentence naming the platforms.
-  return verdict !== 'shipped' && verdict !== 'platform-split';
+  // sentence naming the platforms. `already-shipped` is on for everyone, so it is not a
+  // discount either: it means "not NEW", which is a different correction to make.
+  return verdict !== 'shipped' && verdict !== 'platform-split' && verdict !== 'already-shipped';
 }
 
 /** A short, accurate phrase per verdict, for the inventory and worksheet markers. */
 const VERDICT_LABEL = {
   shipped: 'on by default',
+  'already-shipped': 'on by default ALREADY IN THE PREVIOUS RELEASE (not new)',
   'platform-split': 'on by default on SOME platforms only',
   'nightly-only': 'NIGHTLY-ONLY',
   'off-by-default': 'OFF by default everywhere',

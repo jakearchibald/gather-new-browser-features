@@ -520,17 +520,26 @@ function prefGatingLines(g) {
   p('# makes every nightly-only pref look shipped.');
   p(`# ${gated} forward-moving test(s) are gated by a pref a beta/release user does not have.`);
   p('');
-  for (const verdict of ['nightly-only', 'off-by-default', 'platform-split', 'channel-dependent', 'unclear', 'unknown-pref', 'shipped']) {
+  for (const verdict of ['nightly-only', 'off-by-default', 'platform-split', 'channel-dependent', 'unclear', 'unknown-pref', 'already-shipped', 'shipped']) {
     const list = byVerdict[verdict];
     if (!list || !list.length) continue;
-    p(`  ${VERDICT_LABEL[verdict]} (${list.length})${discount(verdict) ? '  <- DISCOUNT these' : ''}:`);
-    for (const info of list.slice(0, 14)) {
+    const note = discount(verdict) ? '  <- DISCOUNT these'
+      : (verdict === 'already-shipped' ? '  <- NOT NEW: any movement here is a BUG FIX, name it as one' : '');
+    p(`  ${VERDICT_LABEL[verdict]} (${list.length})${note}:`);
+    // A capped group is safe only when every entry shares one actionable verdict, which is
+    // true of the discount groups: seeing 14 of 24 nightly-only prefs changes nothing.
+    // It is NOT true where the reader is deciding "did this ship in THIS release?", and a
+    // cap there hides the answer — `dom.forms.colorspace.enabled` sat in the unshown tail of
+    // a 29-entry "on by default" group and was written up as a 156 feature having shipped in
+    // 149. So the two on-by-default groups print in full.
+    const cap = discount(verdict) ? 14 : Infinity;
+    for (const info of list.slice(0, cap)) {
       const per = info.per;
       const show = (r) => (per[r] ? per[r].raw : 'absent');
       p(`    ${info.pref}`);
       p(`        central=${show('mozilla-central')}  beta=${show('mozilla-beta')}  release=${show('mozilla-release')}`);
     }
-    if (list.length > 14) p(`    ... and ${list.length - 14} more`);
+    if (list.length > cap) p(`    ... and ${list.length - cap} more`);
     p('');
   }
   return L;

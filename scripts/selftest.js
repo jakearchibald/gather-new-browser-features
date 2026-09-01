@@ -1283,6 +1283,64 @@ Temporal
     return null;
   });
 
+  check('prefs: on in the PREVIOUS release is "already-shipped", not news', () => {
+    // `dom.forms.colorspace.enabled` is true on central, beta AND release. It shipped in 149.
+    // On a 155->156 pass the old code called that "on by default", which read as "shipped in
+    // 156" and reached a headline; the diff had moved for an unrelated nightly-gated pref.
+    const on = { nightly: true, shipped: true, raw: 'true', gated: false };
+    const milestones = { 'mozilla-beta': 155, 'mozilla-release': 154 };
+    const v = PR.verdictFor(
+      { 'mozilla-central': on, 'mozilla-beta': on, 'mozilla-release': on },
+      { milestones, targetVersion: 156 },
+    );
+    if (v !== 'already-shipped') return `expected already-shipped, got ${v}`;
+    // Users HAVE it, so it must not be discounted — the correction is "not new", which is a
+    // different sentence from "not available".
+    if (PR.discount(v)) return 'already-shipped was discounted, but users do have the feature';
+    return null;
+  });
+
+  check('prefs: a flip during THIS cycle is still "shipped"', () => {
+    // The mirror case, and the one the skill already documents:
+    //   central=true beta=true release=@IS_NIGHTLY_BUILD@  -> flipped in this cycle.
+    // Guarding both directions, because collapsing them either way loses a real feature.
+    const on = { nightly: true, shipped: true, raw: 'true', gated: false };
+    const gatedRel = {
+      nightly: true, shipped: false, raw: '@IS_NIGHTLY_BUILD@', gated: true,
+    };
+    const v = PR.verdictFor(
+      { 'mozilla-central': on, 'mozilla-beta': on, 'mozilla-release': gatedRel },
+      { milestones: { 'mozilla-beta': 155, 'mozilla-release': 154 }, targetVersion: 156 },
+    );
+    if (v === 'already-shipped') return 'a flip landing in this cycle was called already-shipped';
+    return null;
+  });
+
+  check('prefs: the on-by-default groups print in FULL, never capped', () => {
+    // The cap is what hid colorspace: it sat past entry 14 of a 29-entry group. A capped
+    // discount group is harmless (one verdict for all of them); a capped on-by-default group
+    // hides the very row that answers "did this ship in THIS release?".
+    const { prefGatingLines } = require(path.join(SCRIPTS, 'lib', 'render.js'));
+    const mk = (n, verdict) => Object.fromEntries(Array.from({ length: n }, (_, i) => [
+      `pref.${verdict}.${i}`,
+      { pref: `pref.${verdict}.${i}`, verdict, per: {} },
+    ]));
+    const g = {
+      ok: true,
+      dirsProbed: 1,
+      forced: [],
+      gatedTests: [],
+      prefs: { ...mk(30, 'shipped'), ...mk(30, 'already-shipped'), ...mk(30, 'nightly-only') },
+    };
+    const text = prefGatingLines(g).join('\n');
+    if (!text.includes('pref.shipped.29')) return 'the shipped group was truncated';
+    if (!text.includes('pref.already-shipped.29')) return 'the already-shipped group was truncated';
+    // The discount group SHOULD still be capped — completeness there buys nothing.
+    if (text.includes('pref.nightly-only.29')) return 'the nightly-only group is no longer capped';
+    if (!/and 16 more/.test(text)) return 'the capped group did not report what it dropped';
+    return null;
+  });
+
   check('prefs: a pref matches a path only on WHOLE segments', () => {
     // `dom.forms.alpha.enabled` matched `css-trans-FORMS/animation` as a substring, and
     // `full-screen-api.transition-duration.enter` matched `css-transitions`. Both nonsense.
