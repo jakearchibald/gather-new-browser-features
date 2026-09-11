@@ -682,6 +682,22 @@ changed: `text-decoration-inset: auto` had been computing to `NaN`, and all 21 s
 that one fix. `wpt-subtests.js` detects the pairing and says so, but "added" and "removed"
 mean churn only when the revisions *differ* — check which case you are in first.
 
+**And when the revisions DO differ, a newly-passing subtest that never existed before is not
+a fix.** The plain case, which the inversion above steers you away from: the browser passed
+the assertion the moment WPT added it, so the behaviour already worked in the before run.
+Both halves are marked for you — `(NEW SUBTEST)` on the name, `<- ALL NEW SUBTESTS, no flip`
+on a file whose entire forward movement is added subtests — because the evidence line
+otherwise renders identically to a real flip, and **a test name describes behaviour
+regardless of which run added it**. `releaseActions` was written up as "sends keyup events in
+reverse order for a character sequence with a modifier" from
+`test_release_char_sequence_with_modifier_sends_keyup_events_in_reverse` going 1/1 → 2/2 in
+two endpoints. Accurate sentence, real test, no 156 change. The tell is the **denominator
+rising with the numerator**; the trap is that the denominator sits on the file row while the
+name — the part that reads as a finding — sits below it.
+
+`newly-running` is exempt and must stay that way: the harness aborted at `0/0` before, so
+every subtest is necessarily new, and that shape is the *strongest* ship signal there is.
+
 **A pref flip IS the shipping event, not a non-event.** `Enable X on Release`, `Set X for all
 users`, `Let X ride the trains` are the *strongest possible* ship signals — they are the moment a
 feature becomes available. One pass made `Enable new CSS attr() on Release` a headline feature and,
@@ -780,12 +796,16 @@ bug is one instrument agreeing with itself. Say what moved, not that a feature a
 `attributeStyleMap` tests and added container-query unit factories. Group by feature, not
 by directory, or you'll report one change three times.
 
-**Every filter — and every early stop — is somewhere a feature can hide.** Ten findings
-were missed or misdescribed across two real passes, each to a different mechanism, every one
+**Every filter — and every early stop — is somewhere a feature can hide.** Findings were
+missed or misdescribed across several real passes, each to a different mechanism, every one
 caught by a reader who knew the changelog rather than by the tooling. `scripts/selftest.js`
-now asserts the ones a tool can guard, so they fail loudly instead of being remembered:
+now asserts the ones a tool can guard, so they fail loudly instead of being remembered.
+Most rows are a feature that was *missed*; the last two are the opposite failure — something
+written up that never happened — and they are worth holding separately, because the habits
+that prevent a miss (read more, read everything, take the evidence line at face value) are
+exactly the habits that produce a false positive:
 
-| Missed | Mechanism | Guarded by |
+| Reported wrongly | Mechanism | Guarded by |
 | --- | --- | --- |
 | customizable `<select>` parsing | magnitude ranking buried a 13-file `+22` cluster inside `/html`'s `+453` | Directory clusters |
 | `-webkit-` pseudo-element parsing | a one-file `+1` dismissed by eye as parser trivia | unranked inventory |
@@ -799,15 +819,23 @@ now asserts the ones a tool can guard, so they fail loudly instead of being reme
 | `getAnimations({ pseudoElement })` | not `*done*` (`::part()` still fails), so a done-only worksheet gave it no box | complete subtest evidence |
 | Iterator Chunking / Includes / Join | **not a reading failure at all**: WPT vendors test262, the snapshot was 117 days stale, so three shipped proposals had zero tests in either run | `wpt-js-gaps.js`; `test262-feature:` boxes |
 | …the same three, again | surfaced as boxes, then **ruled out**: a Bugzilla search on the test262 flag name returns zero bugs for all three, and the empty result was read as "didn't ship" | the collector runs the query itself, in Bugzilla's wording, and prints the answer on the box |
+| `releaseActions` keyup ordering — a **false positive**, the only one here | a subtest that was new on the compare side rendered identically to a `FAIL -> PASS` flip, and its name described the behaviour convincingly enough to write up | `(NEW SUBTEST)` / `ALL NEW SUBTESTS` markers; `selftest.js` |
+| `Cache.addAll()` with `Vary` — also a false positive | the window global went 22/23 → 23/23 and the worker global 23/23 → 22/23: one subtest, opposite directions, i.e. flake. The verdict sheet recorded the caveat and the prose dropped it | nothing — carry the verdict's caveat into the notes |
 
 **Every place output gets shortened is a place a feature disappears** — a rank cut, a
 default exclusion, a `tail`, or stopping when the interesting-looking entries run out. Prefer
 reading more with no filter over reading less with a clever one.
 
-The last two rows break that pattern and are worth holding separately: **reading more cannot
-fix a feature that was never tested**, and **an empty search result is not a finding.** Note
-which way the second ran — the tooling was right, the lookup was wrong, and the lookup won.
-When a box carries an answer, that answer *is* the evidence.
+The two test262 rows break that pattern and are worth holding separately: **reading more
+cannot fix a feature that was never tested**, and **an empty search result is not a finding.**
+Note which way the second ran — the tooling was right, the lookup was wrong, and the lookup
+won. When a box carries an answer, that answer *is* the evidence.
+
+The two false-positive rows invert it once more, and the discipline they ask for is the
+narrow one: **before writing a fix up, confirm the denominator held and the evidence is not
+split across globals.** Neither needed more reading — both were visible in the numbers
+already on screen. `wpt-state.js --grep <feature>` over every variant of a file is the whole
+check, and it is worth running on anything headed for a headline.
 
 `SVGTextPathElement.side` and `getAnimations({ pseudoElement })` share a shape worth naming:
 both were named after an IDL interface, and **neither path contained the word that named the
@@ -879,6 +907,14 @@ Structure by feature, biggest developer impact first:
 - **Regressions**, framed by developer impact. Lead with anything security-related.
   Separate probable-infrastructure items and label them as such.
 - **A method note**: the two runs, run IDs, WPT revisions, and the churn caveat.
+
+**Quote both sides of the fraction, and check it before you quote it.** Writing "28/45 →
+44/45" is a claim that 16 assertions flipped; writing "1/1 → 2/2" would have exposed
+`releaseActions` as churn in the act of typing it, because the denominator moved. A pass rate
+that rises with its denominator is new coverage, not a fix — see step 5. Where a file has
+`.any.html`/`.any.worker` globals or `?query` variants, quote them together or check they
+agree: `Cache.addAll()` was written up from the window global alone while the worker global
+moved the other way.
 
 Mention subtest counts only as supporting evidence for a claim ("70/196 → 195/196"), never
 as the headline — and never as a proxy for how many things were fixed (see step 3). Cite

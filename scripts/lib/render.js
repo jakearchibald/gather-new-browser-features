@@ -65,6 +65,34 @@ function positionalSubtests(r) {
 }
 
 /**
+ * A file whose forward movement is ENTIRELY subtests that did not exist before.
+ *
+ * Nothing flipped from fail to pass: WPT added assertions and the browser passed
+ * them on arrival, so the feature already worked in the before run. The pass count
+ * rises and so does the denominator, which is what distinguishes it from a fix —
+ * but a reader looking at newly-passing *names* sees a plausible feature
+ * description either way, and a test name is written to describe behaviour.
+ *
+ * This is how `releaseActions` was written up as a 156 fix from
+ * `test_release_char_sequence_with_modifier_sends_keyup_events_in_reverse` going
+ * 1/1 -> 2/2. `positionalName` guards a name that says too little; this guards a
+ * name that says the right thing about the wrong run.
+ */
+function allNewSubtests(r) {
+  if (!r.subtests) return false;
+  // `newly-running` is exempt, and inverting this test would be the worse error:
+  // the harness aborted before (ERROR/CRASH/TIMEOUT at 0/0), so EVERY subtest is
+  // necessarily new and "no flip" is vacuously true. That shape is the strongest
+  // available signal a feature shipped, not churn.
+  if (r.kind === 'newly-running') return false;
+  const np = r.subtests.newlyPassing || [];
+  // Needs real forward movement to mislabel, and no genuine flip anywhere in it.
+  if (!np.length || !np.every((s) => s.added)) return false;
+  // A file that also lost ground is a mixed picture a reader will look into anyway.
+  return !(r.subtests.newlyFailing || []).some((s) => !s.added);
+}
+
+/**
  * The subtest names behind a file's movement, indented under its row.
  *
  * This is the whole reason the collector loads subtest names. Without them a
@@ -74,13 +102,21 @@ function positionalSubtests(r) {
  * subtest is named "Returns animations on pseudo-element when it is specified".
  * A verdict is nearly free once the name is on the line; it is separate,
  * skippable work when it is not.
+ *
+ * A name is tagged `(NEW SUBTEST)` when it did not exist in the before run. That
+ * tag is the difference between a fix and test-suite churn, and without it the two
+ * render identically: `releaseActions` was written up as "sends keyup events in
+ * reverse order" from a line that was really WPT adding a test Firefox already
+ * passed. The rising denominator says so too, but the denominator is on the file
+ * row while the name is here, and the name is what gets read as the finding.
  */
 function evidenceLines(r, indent, cap = 4) {
   if (!r.subtests) return [];
   const out = [];
   const show = (list, total, label, msgLabel) => {
     for (const s of list.slice(0, cap)) {
-      out.push(`${indent}${label} ${clip(s.name, 96)}`);
+      const tag = s.added ? '  (NEW SUBTEST)' : '';
+      out.push(`${indent}${label} ${clip(s.name, 96)}${tag}`);
       // A positional name carries no meaning, so fall back to the message, which
       // for those files is usually the only identifier available.
       if (positionalName(s.name) && s.message) {
@@ -1053,9 +1089,9 @@ function groupLines(g, dirsOnly, gating = null) {
   }
   if (dirsOnly) return out;
   for (const r of g.rows) {
-    const flag = completed(r)
-      ? ' *done*'
-      : r.kind === 'added' ? ' (new test)' : r.kind === 'removed' ? ' (test removed)' : '';
+    const flag = (r.kind === 'added' ? ' (new test)' : r.kind === 'removed' ? ' (test removed)' : '')
+      || (allNewSubtests(r) ? ' <- ALL NEW SUBTESTS, no flip' : '')
+      || (completed(r) ? ' *done*' : '');
     const name = r.test.slice(g.dir === '/' ? 1 : g.dir.length + 1);
     out.push(`    ${signed(r.deltaPass).padStart(5)}  ${fmtSide(r.before).padEnd(20)} -> ${fmtSide(r.after).padEnd(20)} ${name}${flag}`);
     for (const line of evidenceLines(r, '           ')) out.push(line);
@@ -2165,6 +2201,7 @@ module.exports = {
   renderReport, renderInventory, renderChecklist, renderFile, renderFileLines,
   renderFiles, verifyChecklist, boxPaths, verdictOf, grepFragment, collapseVariants,
   groupByDir, evidenceLines, opaquelyNamed, positionalName, positionalSubtests,
+  allNewSubtests,
   messageNamesSomething, CATEGORIES, jsBoxPath, jsGapBoxes, jsHorizonLines,
   jsChecklistLines, jsFinding, jsFyiLines, jsUpstreamLines, jsHorizonCaveat,
   changelogLines, bugChecklistLines, bugGapBoxes, bugFinding, bugBoxPath,

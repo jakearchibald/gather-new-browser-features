@@ -1960,6 +1960,66 @@ function generalChecks(dir) {
     return /^\/domparsing/m.test(out) ? '--include /dom leaked /domparsing' : null;
   });
 
+  // A newly-passing subtest that DID NOT EXIST in the before run is not a fix: the
+  // browser passed it on arrival, so the behaviour already worked. The inventory
+  // rendered it identically to a real FAIL -> PASS flip, and `releaseActions` was
+  // written up as a 156 fix from one such line —
+  // `test_release_char_sequence_with_modifier_sends_keyup_events_in_reverse` going
+  // 1/1 -> 2/2. The rising denominator was on screen, but the *name* is what reads
+  // as the finding, and a test name describes behaviour whichever run added it.
+  //
+  // Both halves are asserted because they fail independently: the per-name tag is
+  // what a reader sees while forming a verdict, the file-level flag is what makes a
+  // wholly-churned file skippable without a second command.
+  check('a subtest that is new on the compare side is marked as such', () => {
+    const diff = JSON.parse(fs.readFileSync(path.join(dir, 'diff.json'), 'utf8'));
+    const { allNewSubtests } = require(path.join(SCRIPTS, 'lib', 'render.js'));
+
+    // A file whose forward movement is entirely added subtests, i.e. the shape that
+    // misled. newly-running is exempt by design: the harness aborted before, so
+    // every subtest is necessarily new and that shape IS a strong ship signal.
+    const churned = diff.tests.filter(allNewSubtests);
+    // A file with at least one genuine flip, which must NOT be flagged.
+    const real = diff.tests.find((t) => t.subtests
+      && (t.subtests.newlyPassing || []).some((s) => !s.added));
+
+    if (churned.length) {
+      const t = churned[0];
+      const out = run('wpt-inventory.js', [dir, '--include', t.test.replace(/\/[^/]*$/, '')]);
+      if (!out.includes('ALL NEW SUBTESTS')) {
+        return `${t.test} moved only via added subtests but carries no file-level marker`;
+      }
+      if (!out.includes('(NEW SUBTEST)')) {
+        return `${t.test} has added subtests but no per-name (NEW SUBTEST) tag`;
+      }
+    }
+    if (real) {
+      const out = run('wpt-inventory.js', [dir, '--include', real.test.replace(/\/[^/]*$/, '')]);
+      const row = out.split('\n').find((l) => l.includes(real.test.split('/').pop()));
+      if (row && row.includes('ALL NEW SUBTESTS')) {
+        return `${real.test} has a real FAIL -> PASS flip but was flagged as all-new`;
+      }
+    }
+    // Neither shape present in this artifact is not a pass — the check proved nothing.
+    return churned.length ? null : 'no all-added-subtest file in this artifact to check';
+  });
+
+  // The same distinction, at the level the verdict is actually written. A file that
+  // only gained subtests has no fix to name, so the worksheet must not invite one.
+  check('wpt-subtests.js separates added subtests from real flips', () => {
+    const diff = JSON.parse(fs.readFileSync(path.join(dir, 'diff.json'), 'utf8'));
+    const mixed = diff.tests.find((t) => t.subtests
+      && (t.subtests.newlyPassing || []).some((s) => s.added)
+      && (t.subtests.newlyPassing || []).some((s) => !s.added));
+    if (!mixed) return null;
+    const out = run('wpt-subtests.js', [dir, mixed.test, '--only', 'newly-passing']);
+    // The two groups must be visibly distinct, not interleaved under one heading:
+    // a mixed file is precisely where "8 flips + 24 new" gets read as "32 fixes".
+    return /subtest is new on the compare side/.test(out)
+      ? null
+      : `${mixed.test} mixes added and flipped subtests without distinguishing them`;
+  });
+
   // The inventory is the coverage guarantee, so it must never quietly drop rows.
   check('the inventory lists every changed file', () => {
     const diff = JSON.parse(fs.readFileSync(path.join(dir, 'diff.json'), 'utf8'));
