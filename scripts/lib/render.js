@@ -13,6 +13,7 @@ const {
 } = require('./wpt.js');
 const { messageRollup, detectRenames } = require('./analyse.js');
 const { dirMarker, discount, VERDICT_LABEL } = require('./prefs.js');
+const links = require('./links.js');
 
 function pct(n) {
   return `${(n * 100).toFixed(3)}%`;
@@ -56,6 +57,11 @@ function opaquelyNamed(r) {
   const np = r.subtests && r.subtests.newlyPassing;
   if (!np || !np.length) return true;
   return !np.some((s) => !positionalName(s.name) || messageNamesSomething(s.message));
+}
+
+/** Does this file get its own box on the worksheet? See renderChecklist. */
+function hasFileBox(r) {
+  return completed(r) || (movedForward(r) && opaquelyNamed(r));
 }
 
 /** Subtests whose names are positional, so a number must not be read as an index. */
@@ -1073,7 +1079,30 @@ function renderReport(report, { top = 40 } = {}) {
  * nothing and sorts alphabetically.
  */
 /** One directory's block: its header line, and its files with their evidence. */
-function groupLines(g, dirsOnly, gating = null) {
+/**
+ * Tests whose matched pref is definitively off for a beta/release user — nightly-only
+ * or off everywhere — as opposed to a pref that could not be resolved, which is still a
+ * lead and keeps its full evidence.
+ *
+ * These dominate a beta-vs-nightly inventory: on one 157 channel diff, 354KB of a 504KB
+ * listing (~88k tokens) sat in pref-gated directories the notes then discounted. Their
+ * file rows stay, so every box is still answerable and the pref association can be
+ * sanity-checked from the filename and first name; the rest of the names are one
+ * `--gated-detail` away rather than read by default.
+ */
+const DEFINITELY_OFF = new Set(['nightly-only', 'off-by-default']);
+const offCache = new WeakMap();
+function definitelyOff(gating, testPath) {
+  if (!gating || !gating.ok || !gating.gatedTests) return false;
+  if (!offCache.has(gating)) {
+    offCache.set(gating, new Set(gating.gatedTests
+      .filter((t) => t.prefs.some((p) => gating.prefs[p] && DEFINITELY_OFF.has(gating.prefs[p].verdict)))
+      .map((t) => t.test)));
+  }
+  return offCache.get(gating).has(testPath);
+}
+
+function groupLines(g, dirsOnly, gating = null, gatedDetail = false) {
   const out = [];
   const allChurn = g.churn === g.rows.length ? '  <- all test-suite churn' : '';
   // The pref marker goes on the directory header, which is the line a reader decides from —
@@ -1088,13 +1117,32 @@ function groupLines(g, dirsOnly, gating = null) {
       : `${marker.label}. WPT forced it on, so passing does NOT mean a user has it.`}`);
   }
   if (dirsOnly) return out;
+  const quiet = gatedDetail ? new Set() : new Set(g.rows.filter((r) => definitelyOff(gating, r.test)));
+  // Every file here is off for users: the directory verdict is the pref, so the rows are
+  // folded to counts. Files with their own worksheet box, and regressions, keep their
+  // row, so nothing on the worksheet arrives without something to answer it from.
+  if (quiet.size && quiet.size === g.rows.length) {
+    const named = g.rows.filter((r) => hasFileBox(r) || movedBackward(r));
+    if (named.length < g.rows.length) {
+      out.push(`    !! all ${g.rows.length} files gated; ${g.rows.length - named.length} unboxed rows folded `
+        + '(--gated-detail shows them)');
+    }
+    for (const r of named) {
+      const name = r.test.slice(g.dir === '/' ? 1 : g.dir.length + 1);
+      out.push(`    ${signed(r.deltaPass).padStart(5)}  ${fmtSide(r.before).padEnd(20)} -> ${fmtSide(r.after).padEnd(20)} ${name}${completed(r) ? ' *done*' : ''}`);
+    }
+    return out;
+  }
+  if (quiet.size) {
+    out.push(`    !! subtest names shown 1 per gated file; --gated-detail shows them all`);
+  }
   for (const r of g.rows) {
     const flag = (r.kind === 'added' ? ' (new test)' : r.kind === 'removed' ? ' (test removed)' : '')
       || (allNewSubtests(r) ? ' <- ALL NEW SUBTESTS, no flip' : '')
       || (completed(r) ? ' *done*' : '');
     const name = r.test.slice(g.dir === '/' ? 1 : g.dir.length + 1);
     out.push(`    ${signed(r.deltaPass).padStart(5)}  ${fmtSide(r.before).padEnd(20)} -> ${fmtSide(r.after).padEnd(20)} ${name}${flag}`);
-    for (const line of evidenceLines(r, '           ')) out.push(line);
+    for (const line of evidenceLines(r, '           ', quiet.has(r) ? 1 : 4)) out.push(line);
   }
   return out;
 }
@@ -1131,14 +1179,25 @@ function paginate(blocks, budget) {
   return parts.length ? parts : [[]];
 }
 
+/**
+ * The directories on each page of the full listing, paged exactly as renderInventory
+ * pages them, so `--part N --keys` names the boxes for precisely what `--part N` showed.
+ * That is what lets several readers split the inventory by part without overlapping.
+ */
+function inventoryPartDirs(report, tests, { budget = 25000, gatedDetail = false } = {}) {
+  const blocks = groupByDir(tests)
+    .map((g) => ({ g, lines: groupLines(g, false, report.prefGating, gatedDetail) }));
+  return paginate(blocks, budget).map((part) => part.map((b) => b.g.dir));
+}
+
 function renderInventory(report, tests, {
   dirsOnly = false, filters = [], navHint = true, part = 1, budget = 25000, all = false,
-  resume = 'node scripts/wpt-inventory.js',
+  resume = 'node scripts/wpt-inventory.js', gatedDetail = false,
 } = {}) {
   const L = [];
   const p = (s = '') => L.push(s);
   const groups = groupByDir(tests);
-  const blocks = groups.map((g) => ({ g, lines: groupLines(g, dirsOnly, report.prefGating) }));
+  const blocks = groups.map((g) => ({ g, lines: groupLines(g, dirsOnly, report.prefGating, gatedDetail) }));
 
   // --dirs is paginated too. It is one line per directory, which looks like it
   // always fits — but that is ~71 bytes each, and a two-release diff runs to
@@ -1344,7 +1403,7 @@ function renderChecklist(report, tests, { dir = '' } = {}) {
   // for `{ pseudoElement }` and is not *done* because ::part() still fails, so a
   // done-only worksheet gave it no box and it became an unexplained "+1".
   const boxed = tests
-    .filter((r) => completed(r) || (movedForward(r) && opaquelyNamed(r)))
+    .filter(hasFileBox)
     .sort((a, b) => a.test.localeCompare(b.test));
   // One box per source file, not per generated variant.
   const families = collapseVariants(boxed);
@@ -1899,6 +1958,10 @@ function renderFile(report, r, { limit = 0, match = null, matchLabel = null, onl
   p(`subtests : ${r.before ? `${r.before.pass}/${r.before.total}` : '-'} -> ${r.after ? `${r.after.pass}/${r.after.total}` : '-'} passing`);
   if (r.before?.message) p(`baseline harness message: ${clip(r.before.message, 300)}`);
   if (r.after?.message) p(`compare harness message : ${clip(r.after.message, 300)}`);
+  // The evidence links for the notes, pinned to these two runs and to the revision the
+  // result came from. Copy them rather than composing one: see lib/links.js.
+  p(`wpt.fyi  : ${links.wptFyi(report, r.test)}`);
+  p(`source   : ${links.source(report, r.test, r.kind === 'removed' ? 'before' : 'after')}`);
 
   if (!st) {
     p('');
@@ -2198,7 +2261,7 @@ function renderFiles(report, rows, { part = 1, budget = 22000, all = false, ...o
 }
 
 module.exports = {
-  renderReport, renderInventory, renderChecklist, renderFile, renderFileLines,
+  renderReport, renderInventory, inventoryPartDirs, renderChecklist, renderFile, renderFileLines,
   renderFiles, verifyChecklist, boxPaths, verdictOf, grepFragment, collapseVariants,
   groupByDir, evidenceLines, opaquelyNamed, positionalName, positionalSubtests,
   allNewSubtests,

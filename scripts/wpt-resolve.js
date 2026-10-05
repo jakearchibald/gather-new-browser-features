@@ -18,7 +18,7 @@
  *
  * Usage:
  *   node wpt-resolve.js [artifact-dir] --list [--part <n>] [--all]
- *   node wpt-resolve.js [artifact-dir] <verdicts.json> [--dry-run]
+ *   node wpt-resolve.js [artifact-dir] <verdicts.json> [--dry-run] [--revise]
  *
  *   node wpt-resolve.js --list
  *   node wpt-resolve.js tmp/verdicts.json
@@ -34,6 +34,14 @@
  *   --part <n>    which page of --list (it does not fit in one tool result).
  *   --all         every page of --list at once.
  *   --dry-run     report what would be applied and write nothing.
+ *   --revise      also REPLACE the verdict on boxes that already have one. Without it they
+ *                 are left alone, so re-running a file is safe. A verdict can turn out wrong
+ *                 once later evidence arrives: on the 157->158 pass a reader called a group of
+ *                 fractional scroll-offset moves "noise", and the changelog later showed they
+ *                 were the pixel-alignment flip. With no way to revise, the only fix was a
+ *                 hand-rolled script reopening checklist lines, which is exactly the hand
+ *                 editing this tool exists to replace. Each revision prints old -> new, and
+ *                 the new verdict passes the same gate as any other.
  *
  * Write the verdicts file with the Write tool, NOT a shell heredoc. `cat > f <<'EOF'`
  * is arbitrary file creation through the shell: it will never be pre-approved and
@@ -77,6 +85,7 @@
  *                                        for the boxes it resolved, so "applied" and
  *                                        "accepted" cannot drift apart.
  *   - a key on an already-resolved box -> reported, left alone. Re-running is safe.
+ *                                        With --revise, its verdict is replaced instead.
  *   - boxes with no key                -> listed, not an error. Resolving in several
  *                                        passes is normal; the gate is what insists
  *                                        every box eventually gets an answer.
@@ -98,12 +107,13 @@ const argv = process.argv.slice(2);
 if (!argv.length || argv.includes('-h') || argv.includes('--help')) usage(__filename);
 
 const opts = {
-  dir: null, verdicts: null, dryRun: false, list: false, part: 1, all: false,
+  dir: null, verdicts: null, dryRun: false, list: false, part: 1, all: false, revise: false,
 };
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   switch (a) {
     case '--dry-run': opts.dryRun = true; break;
+    case '--revise': opts.revise = true; break;
     case '--list': opts.list = true; break;
     case '--part': opts.part = num(fail, a, argv[++i]); break;
     case '--all': opts.all = true; break;
@@ -195,11 +205,22 @@ const keys = Object.keys(verdicts);
 const unmatched = keys.filter((k) => !byPath.has(k));
 const already = [];
 const toApply = [];
+// The separator this script writes between a box's own text and its verdict. A resolved line
+// is `<box> <path><context>  — <verdict>`, so the verdict is everything after the first one.
+const SEP = '  — ';
 for (const k of keys) {
   const i = byPath.get(k);
   if (i === undefined) continue;
-  if (/^(\[x\]|\(x\))/i.test(lines[i])) already.push(k);
-  else toApply.push({ key: k, index: i });
+  if (!/^(\[x\]|\(x\))/i.test(lines[i])) toApply.push({ key: k, index: i });
+  else if (!opts.revise) already.push(k);
+  else {
+    const at = lines[i].indexOf(SEP);
+    const previous = at === -1 ? '' : lines[i].slice(at + SEP.length);
+    // Same verdict again is not a revision; leave the line, and the .bak, alone.
+    if (previous.trim() !== String(verdicts[k]).trim()) {
+      toApply.push({ key: k, index: i, previous, revise: true });
+    }
+  }
 }
 
 // ---- refuse on a key that names no box ----
@@ -218,11 +239,13 @@ if (unmatched.length) {
 
 // ---- build the result in memory ----
 const out = lines.slice();
-for (const { key, index } of toApply) {
+for (const { key, index, revise } of toApply) {
   const m = out[index].match(BOX);
   const box = m[1].startsWith('[') ? '[x]' : '(x)';
   const verdict = String(verdicts[key]).trim();
-  out[index] = `${box}${m[2]}${m[3]}${m[4]}  — ${verdict}`;
+  // A revised line keeps its box text and context but drops the old verdict.
+  const rest = revise && m[4].includes(SEP) ? m[4].slice(0, m[4].indexOf(SEP)) : m[4];
+  out[index] = `${box}${m[2]}${m[3]}${rest}${SEP}${verdict}`;
 }
 const result = out.join('\n');
 
@@ -255,11 +278,22 @@ if (badApplied.length) {
 }
 
 // ---- report ----
-console.log(`${toApply.length} box(es) resolved in ${artifact.rel(paths.checklist)}.`);
+const revised = toApply.filter((t) => t.revise);
+console.log(`${toApply.length - revised.length} box(es) resolved in ${artifact.rel(paths.checklist)}.`);
+if (revised.length) {
+  // Every one in full: a revision overwrites a judgement, so it must be reviewable.
+  console.log(`${revised.length} verdict(s) revised:`);
+  for (const r of revised) {
+    console.log(`  ${r.key}`);
+    console.log(`    was: ${r.previous || '(no verdict text)'}`);
+    console.log(`    now: ${String(verdicts[r.key]).trim()}`);
+  }
+}
 if (already.length) {
   console.log(`${already.length} key(s) name a box that was already resolved; left untouched:`);
   for (const k of already.slice(0, 8)) console.log(`  ${k}`);
   if (already.length > 8) console.log(`  ... and ${already.length - 8} more`);
+  console.log('To replace those verdicts, re-run with --revise.');
 }
 
 const open = check.open.length;

@@ -493,14 +493,35 @@ function words(text) {
   return ` ${String(text).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
 }
 
-function matchPrefsToTests(gating, rows) {
+/**
+ * `afterChannel` is the channel of the run being written about. It decides whether a pref has
+ * to be FORCED above a test to gate it.
+ *
+ * On a beta or stable run, a nightly-only or off-by-default pref is off unless WPT forces it,
+ * so a test it is not forced for cannot be passing because of it. Matching on the name alone
+ * there was the largest source of false markers: on the 157->158 beta pass,
+ * `layout.css.scroll-driven-animations.enabled` (forced only under /web-animations) marked
+ * css-scroll-snap, text-box-trim and dom/events/scrolling on the word "scroll", and
+ * `dom.security.sanitizer.while-parsing` marked content-security-policy on "security". Every
+ * reader had to disprove each one by hand.
+ *
+ * On a nightly run a nightly-only pref is on by default, forced or not, so the name match is
+ * still the only signal and stays. With no channel known, behave the same way: caution. An
+ * off-by-default pref is off on every channel, so it always needs forcing. `unclear`,
+ * `unknown-pref` and `channel-dependent` prefs might be on, so they keep the name match.
+ */
+function matchPrefsToTests(gating, rows, { afterChannel = null } = {}) {
   if (!gating || !gating.ok) return gating;
+  const shippedRun = afterChannel === 'beta' || afterChannel === 'stable';
   const byTest = new Map();
   for (const info of Object.values(gating.prefs)) {
     if (!discount(info.verdict)) continue;
     const tokens = prefTokens(info.pref).map((t) => t.toLowerCase());
     if (!tokens.length) continue;
+    const needsForcing = info.verdict === 'off-by-default'
+      || (shippedRun && info.verdict === 'nightly-only');
     for (const r of rows) {
+      if (needsForcing && !prefsForTest(gating, r.test).some((p) => p.pref === info.pref)) continue;
       // The test PATH only, deliberately — not subtest names. A pref gates a feature area and
       // WPT paths are organised by feature area, whereas subtest names quote arbitrary CSS and
       // API vocabulary. Matching names too produced confident nonsense: `touch-events` was
@@ -517,6 +538,7 @@ function matchPrefsToTests(gating, rows) {
   }
   return {
     ...gating,
+    afterChannel,
     gatedTests: [...byTest.entries()].map(([test, prefs]) => ({ test, prefs })),
   };
 }

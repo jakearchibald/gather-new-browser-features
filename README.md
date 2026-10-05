@@ -59,7 +59,14 @@ node scripts/wpt-state.js     --grep sound-state     # is there even a test?
 node scripts/wpt-js-gaps.js   --stored               # what JS features CANNOT be seen
 node scripts/wpt-bugs.js      --gaps                # what shipped that the diff cannot show
 node scripts/wpt-prefs.js                           # which of it is nightly-only
+node scripts/wpt-check-notes.js release-notes/firefox-157.md   # gate: every claim cites evidence
 ```
+
+**Every finding links to its evidence.** The notes feed places like MDN, whose writers need
+to check a claim without re-running anything. `wpt-subtests.js` prints, per file, a wpt.fyi
+link pinned to both runs by `run_id` and a source link at the WPT revision the result came
+from; `wpt-check-notes.js` fails notes with an uncited finding, a link to a test in neither
+run, or a `written up:` worksheet box that never reached the prose.
 
 **Every view is paged.** A tool result holds roughly 30KB, and several of these views
 outgrow that — one file's subtest detail reached 66KB, a broad `wpt-grep.js` pattern 3MB,
@@ -78,10 +85,14 @@ of 11. `--limit` is now an ignored no-op, and a selftest check fails if any view
 claims completeness over dropped rows.
 
 No path argument: each defaults to the only collected comparison in `tmp/` and prints
-which one it used, refusing to guess when several exist. That is deliberate rather than
-merely convenient — shell variables do not survive between tool calls, so an `export
-D=… && node …` convention has to be repeated on every command, and a compound command
-matches no permission-allowlist prefix, so it prompts every single time.
+which one it used, refusing to guess when several exist.
+
+**Large inventories split cleanly between parallel readers.** A beta-vs-nightly diff runs
+to a dozen parts; `wpt-inventory.js --part N --keys` lists exactly the open worksheet keys
+for part N, the parts tile the worksheet with no overlap, and the skill's
+[reader brief](.claude/skills/wpt-release-notes/reader.md) tells each subagent how to read,
+verdict and report its share. Files gated by a nightly-only pref are folded in the listing
+(their boxed rows stay), which roughly halves a channel diff; `--gated-detail` unfolds them.
 
 Read the inventory in full rather than skimming the biggest numbers. **Subtest count is not
 a measure of importance** — a one-file `+1` was a shipped feature (`-webkit-` pseudo-elements
@@ -137,16 +148,17 @@ which release turned it on. Both are printed, and a disagreement is reported as 
 | --- | --- |
 | [wpt-runs.js](scripts/wpt-runs.js) | What is on wpt.fyi: versions and dates per channel, and the collect command for the two commonest comparisons. Run this before choosing specs. |
 | [wpt-collect.js](scripts/wpt-collect.js) | Diffs two runs and writes the artifact directory everything else reads. One of the three scripts that use the network. |
-| [wpt-inventory.js](scripts/wpt-inventory.js) | Every changed file with its subtest names, grouped by directory, ranked by nothing. `--verify` fails while any checklist box is unticked. |
+| [wpt-inventory.js](scripts/wpt-inventory.js) | Every changed file with its subtest names, grouped by directory, ranked by nothing. `--verify` fails while any checklist box is unticked; `--part N --keys` gives one part's open keys, for parallel readers. |
 | [wpt-report.js](scripts/wpt-report.js) | The ranked view: per-kind sections, area rollups, directory clusters, shared vocabulary. `--section` picks one; `--top 0` shows a section in full. |
-| [wpt-subtests.js](scripts/wpt-subtests.js) | Every subtest of a file, with the assertion message behind each change, plus a rollup grouping them by message. Finds the *cause*, not just the count. |
+| [wpt-subtests.js](scripts/wpt-subtests.js) | Every subtest of a file, with the assertion message behind each change, plus a rollup grouping them by message, and the pinned wpt.fyi and source links to cite. Finds the *cause*, not just the count. |
 | [wpt-fetch-tests.js](scripts/wpt-fetch-tests.js) | Print cached test source so code examples are accurate rather than guessed — at the revision the runs were tested at, not `master`. |
 | [wpt-grep.js](scripts/wpt-grep.js) | Search subtest names and messages, paths, then test source. A filename often contains no word from the feature's name. |
 | [wpt-state.js](scripts/wpt-state.js) | Absolute pass/fail of any test in both runs, including the ~120k the diff omits. "Not in the diff" never means "not shipped". `--only failing-after` answers "what's still broken in this feature?". |
 | [wpt-prefs.js](scripts/wpt-prefs.js) | Which features a beta/release user actually has. WPT force-enables prefs per directory, so a passing test can be a nightly-only feature — this resolves each pref across mozilla-central/-beta/-release and marks the gated directories. Needs `searchfox-cli`. |
 | [wpt-bugs.js](scripts/wpt-bugs.js) | The vendor's own changelog for the release, cross-referenced against the diff — the only view that runs feature → test. Catches changes the diff *does* show and you skimmed past, changes WPT has no coverage for at all (DevTools, WebExtensions), and bugs that are FIXED but still behind a pref. |
 | [wpt-js-gaps.js](scripts/wpt-js-gaps.js) | Which JavaScript features this comparison *cannot* show, because WPT's vendored test262 predates them — plus, from test262.fyi and the "to" vendor's release source, which of those actually shipped. Networked; `--stored` is the offline form, `--add` backfills the boxes into an older artifact. |
-| [wpt-resolve.js](scripts/wpt-resolve.js) | Apply a `{"box path": "verdict"}` file to the checklist. Exact keys only, no patterns, no fallback — a key matching no box writes nothing. Ticking boxes by hand cost 22% of one run's entire output. |
+| [wpt-check-notes.js](scripts/wpt-check-notes.js) | Gate the finished notes: every feature section and catch-all bullet links to evidence, every wpt.fyi/WPT source link points at a test in one of the runs, and every `written up:`/`regression:` box is cited. |
+| [wpt-resolve.js](scripts/wpt-resolve.js) | Apply a `{"box path": "verdict"}` file to the checklist. Exact keys only, no patterns, no fallback — a key matching no box writes nothing. `--revise` replaces verdicts on already-resolved boxes, printing old → new. Ticking boxes by hand cost 22% of one run's entire output. |
 | [selftest.js](scripts/selftest.js) | Asserts the tooling still surfaces the features it has historically missed, and that nothing but the collector touches the network. Run it after changing any of the above. |
 
 Each takes `--help`. Shared logic lives in [scripts/lib/](scripts/lib/).

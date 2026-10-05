@@ -700,6 +700,8 @@ async function main() {
     prefGating = matchPrefsToTests(
       prefGating,
       rows.filter((r) => r.kind !== 'unchanged'),
+      // On a beta/stable run a nightly-only pref only gates what WPT forces it for.
+      { afterChannel: opts.toSpec.channel },
     );
     const gated = prefGating.gatedTests.length;
     const nightly = Object.values(prefGating.prefs).filter((x) => x.verdict === 'nightly-only').length;

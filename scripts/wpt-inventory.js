@@ -57,6 +57,13 @@
  *                   redirection to a file or a pager, not for reading inline.
  *   --include <p>   only tests whose path starts with <p>, on a path boundary
  *                   (repeatable). This is how you read one area in full.
+ *   --gated-detail  every subtest name for files gated by a nightly-only or
+ *                   off-everywhere pref. By default those show one name each, since
+ *                   the notes discount them; their rows and boxes are unchanged.
+ *   --keys          instead of the listing, the worksheet keys still open for the
+ *                   directories it would show — with --part N, exactly the
+ *                   directories of part N. For splitting the inventory between
+ *                   several readers: each reads its parts, then takes its keys here.
  *   --improvements  only files that moved forward
  *   --regressions   only files that moved backward
  *   --verify        audit the artifact's checklist.md and exit non-zero unless every
@@ -103,14 +110,15 @@ const fs = require('fs');
 const { usage, num, unknownOption } = require('./lib/cli.js');
 const artifact = require('./lib/artifact.js');
 const { under, movedForward, movedBackward, shellArg } = require('./lib/wpt.js');
-const { renderInventory, verifyChecklist } = require('./lib/render.js');
+const { renderInventory, inventoryPartDirs, verifyChecklist } = require('./lib/render.js');
+const { dirOf } = require('./lib/wpt.js');
 
 const fail = (msg) => usage(__filename, msg);
 
 function parseArgs(argv) {
   const opts = {
     dir: null, dirs: false, verify: null, part: 1, all: false,
-    improvements: false, regressions: false, include: [], grep: [],
+    improvements: false, regressions: false, include: [], grep: [], gatedDetail: false, keys: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -130,6 +138,8 @@ function parseArgs(argv) {
       // other flags already identify, so `--verify` alone is the common form.
       case '--verify': opts.verify = true; break;
       case '--improvements': opts.improvements = true; break;
+      case '--gated-detail': opts.gatedDetail = true; break;
+      case '--keys': opts.keys = true; break;
       case '--regressions': opts.regressions = true; break;
       case '--include': opts.include.push(next()); break;
       // Path substring, the same meaning `--grep` has in every other script. Kept
@@ -269,12 +279,34 @@ const filters = [
   opts.grep.length && `matching ${opts.grep.join(', ')}`,
 ].filter(Boolean);
 
+if (opts.keys) {
+  const parts = opts.dirs ? null : inventoryPartDirs(report, tests, { gatedDetail: opts.gatedDetail });
+  if (!parts) fail('--keys lists boxes for a page of the full listing; drop --dirs');
+  const index = Math.min(Math.max(1, opts.part), parts.length);
+  const dirs = new Set(parts[index - 1]);
+  const open = fs.readFileSync(art.checklist, 'utf8').split('\n')
+    .map((l) => l.match(/^(\[ \]|\( \)|\(\?\))\s+(\S+)/))
+    .filter(Boolean)
+    // [ ] is a directory box, keyed by the directory itself; ( ) and (?) are file boxes,
+    // which belong to the directory containing them.
+    .filter(([, box, k]) => k.startsWith('/') && dirs.has(box === '[ ]' ? k : dirOf(k)))
+    .map(([, , k]) => k);
+  console.log(`# ${open.length} open worksheet key(s) for the ${dirs.size} directories of part ${index} of ${parts.length}`);
+  console.log('# Use them EXACTLY as verdict-file keys, including any ?query.');
+  console.log('');
+  for (const k of open) console.log(k);
+  console.log('');
+  console.log(`!! END — all ${open.length} keys shown.`);
+  process.exit(0);
+}
+
 // Rebuilt from the parsed options rather than process.argv, so the resume command is
 // normalised and carries no metacharacters beyond what a value genuinely needs.
 const resume = [artifact.cmd('wpt-inventory.js', art)]
   .concat(opts.dirs ? ['--dirs'] : [])
   .concat(opts.improvements ? ['--improvements'] : [])
   .concat(opts.regressions ? ['--regressions'] : [])
+  .concat(opts.gatedDetail ? ['--gated-detail'] : [])
   .concat(opts.include.flatMap((p) => ['--include', shellArg(p)]))
   .concat(opts.grep.flatMap((g) => ['--grep', shellArg(g)]))
   .join(' ');
@@ -285,6 +317,7 @@ for (const line of renderInventory(report, tests, {
   part: opts.part,
   all: opts.all,
   resume,
+  gatedDetail: opts.gatedDetail,
   // The navigation hint is for someone facing the whole listing; once they have
   // narrowed to an area or a filter, repeating it is just noise.
   navHint: !filters.length,

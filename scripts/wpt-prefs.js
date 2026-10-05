@@ -67,7 +67,7 @@ async function main() {
       targetVersion: majorVersion(report.after && report.after.browser_version),
       onProgress: (d, n) => process.stderr.write(`  ${d}/${n} directories\r`),
     });
-    if (g.ok) g = matchPrefsToTests(g, changed);
+    if (g.ok) g = matchPrefsToTests(g, changed, { afterChannel: report.after && report.after.channel });
     report.prefGating = g;
     fs.writeFileSync(paths.diff, JSON.stringify(report, null, 2));
     if (!g.ok) {

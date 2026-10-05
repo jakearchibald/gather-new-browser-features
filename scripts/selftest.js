@@ -1365,6 +1365,42 @@ Temporal
       ? null : 'typed-om did not match its own directory';
   });
 
+  check('prefs: on a beta/stable run a gated pref only gates tests WPT forces it for', () => {
+    // On the 157->158 beta pass `layout.css.scroll-driven-animations.enabled`, forced only
+    // under /web-animations, marked css-scroll-snap and text-box-trim nightly-only on the word
+    // "scroll". A beta build has that pref off unless WPT forces it, so it cannot be why an
+    // unforced test passes.
+    const sda = 'layout.css.scroll-driven-animations.enabled';
+    const off = 'layout.css.scroll-off.enabled';
+    const gating = {
+      ok: true,
+      prefs: {
+        [sda]: { pref: sda, verdict: 'nightly-only', per: {} },
+        [off]: { pref: off, verdict: 'off-by-default', per: {} },
+      },
+      forced: [{ dir: 'web-animations', prefs: [sda] }],
+    };
+    const rows = [
+      { test: '/web-animations/timelines/scroll-driven-animations.html' },
+      { test: '/css/css-scroll-snap/scroll-driven-animations-snap.html' },
+      { test: '/css/css-scroll-off/scroll-off.html' },
+    ];
+    const matched = (afterChannel) => Object.fromEntries(
+      PR.matchPrefsToTests(gating, rows, { afterChannel }).gatedTests.map((x) => [x.test, x.prefs]),
+    );
+    const beta = matched('beta');
+    if (!(beta[rows[0].test] || []).includes(sda)) return 'the forced directory lost its marker on beta';
+    if (beta[rows[1].test]) return `an unforced test was marked on beta: ${beta[rows[1].test]}`;
+    // On nightly the pref is on by default, forced or not, so the name match must stay.
+    const nightly = matched('experimental');
+    if (!(nightly[rows[1].test] || []).includes(sda)) return 'the nightly run lost the name match';
+    // Off everywhere means only forcing can turn it on, whatever the channel.
+    for (const g of [nightly, matched(null)]) {
+      if ((g[rows[2].test] || []).includes(off)) return 'an unforced off-by-default pref matched';
+    }
+    return null;
+  });
+
   check('prefs: generic pref words do not associate', () => {
     // `layout.css.webkit-line-clamp.skip-paint` flagged /touch-events on the word "webkit",
     // and `dom.element.blocking.enabled` flagged half of /html on "element".
@@ -2402,6 +2438,150 @@ function generalChecks(dir) {
     const out = run('wpt-resolve.js', [dir, f, '--dry-run']);
     if (!/nothing written/i.test(out)) return 'no "nothing written" confirmation';
     return fs.readFileSync(ck, 'utf8') === text ? null : '--dry-run modified checklist.md';
+  });
+
+  check('wpt-resolve.js --revise replaces a verdict, and only with --revise', () => {
+    // A reader's verdict can be overturned by later evidence (the 158 scroll-offset "noise"
+    // that was the pixel-alignment flip). Without --revise the only fix was hand-editing
+    // checklist.md, the one file in an artifact that cannot be regenerated.
+    const os = require('os');
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'selftest-revise-'));
+    try {
+      for (const f of ['diff.json', 'checklist.md']) fs.copyFileSync(path.join(dir, f), path.join(tmp, f));
+      const ck = path.join(tmp, 'checklist.md');
+      const keyOf = (re) => fs.readFileSync(ck, 'utf8').split('\n')
+        .map((l) => (l.match(re) || [])[1]).find(Boolean);
+      // Resolve an open box first, if there is one, so the check works on any worksheet.
+      let key = keyOf(/^(?:\[ \]|\( \)|\(\?\))\s+(\S+)/);
+      const f = path.join(tmp, 'v.json');
+      if (key) {
+        fs.writeFileSync(f, JSON.stringify({ [key]: 'not a feature: selftest probe, churn' }));
+        run('wpt-resolve.js', [tmp, f]);
+      } else {
+        key = keyOf(/^(?:\[x\]|\(x\))\s+(\S+)/i);
+      }
+      if (!key) return null;
+      const lineOf = () => fs.readFileSync(ck, 'utf8').split('\n')
+        .find((l) => (l.match(/^(?:\[[ x]\]|\([ ?x]\))\s+(\S+)/i) || [])[1] === key);
+      const before = lineOf();
+      const context = before.slice(0, before.indexOf('  — '));
+      const revised = 'not a feature: selftest revision, infrastructure';
+      fs.writeFileSync(f, JSON.stringify({ [key]: revised }));
+      const plain = run('wpt-resolve.js', [tmp, f]);
+      if (lineOf() !== before) return 'a resolved box changed without --revise';
+      if (!/--revise/.test(plain)) return 'the already-resolved message does not mention --revise';
+      // A revision the gate would reject is refused like any other verdict.
+      fs.writeFileSync(f, JSON.stringify({ [key]: 'written up — see notes' }));
+      try {
+        run('wpt-resolve.js', [tmp, f, '--revise']);
+        return '--revise accepted a verdict the gate rejects';
+      } catch (err) {
+        if (lineOf() !== before) return '--revise wrote a rejected verdict';
+      }
+      fs.writeFileSync(f, JSON.stringify({ [key]: revised }));
+      const out = run('wpt-resolve.js', [tmp, f, '--revise']);
+      const after = lineOf();
+      if (after !== `${context}  — ${revised}`) return `revised line is wrong: ${after}`;
+      return /was: /.test(out) && /now: /.test(out) ? null : 'the revision did not print old -> new';
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  evidenceChecks(dir);
+}
+
+/**
+ * The notes must cite their evidence, and the links must be the ones the tools print —
+ * pinned to the two runs and the tested revision — rather than composed by hand.
+ */
+function evidenceChecks(dir) {
+  const os = require('os');
+  const diff = JSON.parse(fs.readFileSync(path.join(dir, 'diff.json'), 'utf8'));
+  const moved = diff.tests.find((t) => t.subtests && t.kind !== 'removed');
+
+  check('wpt-subtests.js prints wpt.fyi and source links pinned to this comparison', () => {
+    if (!moved) return null;
+    const out = run('wpt-subtests.js', [dir, '--grep', moved.test.split('/').pop().split('?')[0]]);
+    const fyi = out.match(/^wpt\.fyi\s*: (\S+)/m);
+    const src = out.match(/^source\s*: (\S+)/m);
+    if (!fyi || !src) return 'no wpt.fyi / source line in the file header';
+    for (const side of ['before', 'after']) {
+      if (!fyi[1].includes(`run_id=${diff[side].run_id}`)) return `wpt.fyi link lacks the ${side} run_id: ${fyi[1]}`;
+    }
+    return /\/blob\/(master|main)\//.test(src[1]) ? `source link is not pinned: ${src[1]}` : null;
+  });
+
+  check('a ?query variant keeps its query inside the wpt.fyi path, as wpt.fyi encodes it', () => {
+    const links = require(path.join(SCRIPTS, 'lib', 'links.js'));
+    const got = links.encodeTestPath('/a/b.html?c=d');
+    return got === '/a/b.html%3Fc%3Dd' ? null : `encoded as ${got}`;
+  });
+
+  // Nightly-only rows are folded to save tokens. Folding must never take a worksheet
+  // box's row with it, or a box arrives with nothing on screen to answer it from.
+  check('every file box still has its row in the full inventory', () => {
+    const listing = run('wpt-inventory.js', [dir, '--all']);
+    const missing = fs.readFileSync(path.join(dir, 'checklist.md'), 'utf8').split('\n')
+      .map((l) => (l.match(/^\([ ?x]\)\s+(\S+)/) || [])[1])
+      .filter(Boolean)
+      // A variant family is keyed by its source (`foo.any.js`); its rows are the globals.
+      .filter((k) => !listing.includes(k.split('/').pop().split('?')[0].replace(/\.js$/, '')));
+    return missing.length ? `${missing.length} file box(es) with no row, e.g. ${missing[0]}` : null;
+  });
+
+  // Parallel readers split the inventory by --part and take their keys with --keys. If
+  // those do not tile `wpt-resolve.js --list` exactly, a box is either orphaned or
+  // verdicted twice by readers who cannot see each other.
+  check('--part N --keys tiles the open worksheet exactly', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'selftest-keys-'));
+    try {
+      for (const f of ['diff.json', 'boxes.json', 'state.json.gz']) {
+        if (fs.existsSync(path.join(dir, f))) fs.copyFileSync(path.join(dir, f), path.join(tmp, f));
+      }
+      // Reopen every box, so the check means something on a finished worksheet too.
+      const reopened = fs.readFileSync(path.join(dir, 'checklist.md'), 'utf8')
+        .replace(/^\[x\]/gim, '[ ]').replace(/^\(x\)/gim, '( )');
+      fs.writeFileSync(path.join(tmp, 'checklist.md'), reopened);
+      const keysOf = (out) => out.split('\n').filter((l) => l.startsWith('/'));
+      const listed = keysOf(run('wpt-resolve.js', [tmp, '--list', '--all'])).sort();
+      const first = run('wpt-inventory.js', [tmp]);
+      const parts = Number((first.match(/PART 1 OF (\d+)/) || [])[1] || 1);
+      const tiled = [];
+      for (let i = 1; i <= parts; i++) tiled.push(...keysOf(run('wpt-inventory.js', [tmp, '--part', String(i), '--keys'])));
+      tiled.sort();
+      if (new Set(tiled).size !== tiled.length) return 'a key appears in more than one part';
+      return JSON.stringify(tiled) === JSON.stringify(listed)
+        ? null : `parts give ${tiled.length} keys, --list gives ${listed.length}`;
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  check('wpt-check-notes.js passes cited notes and fails uncited or invented ones', () => {
+    if (!moved) return null;
+    const links = require(path.join(SCRIPTS, 'lib', 'links.js'));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'selftest-notes-'));
+    try {
+      for (const f of ['diff.json', 'state.json.gz']) fs.copyFileSync(path.join(dir, f), path.join(tmp, f));
+      // No checklist, so only the notes themselves are judged.
+      const write = (body) => {
+        const f = path.join(tmp, 'notes.md');
+        fs.writeFileSync(f, `# Notes\n\n## CSS\n\n### A feature\n\n${body}\n\n## Method and scope\n\nNo links needed.\n`);
+        return f;
+      };
+      const outcome = (f) => {
+        try { run('wpt-check-notes.js', [f, tmp]); return 0; } catch (err) { return err.status; }
+      };
+      const good = `It works. [test](${links.wptFyi(diff, moved.test)}) and [source](${links.source(diff, moved.test)})`;
+      if (outcome(write(good)) !== 0) return 'rejected a section citing a real, pinned test';
+      if (outcome(write('It works, trust me.')) !== 1) return 'accepted a section with no evidence link';
+      const bogus = `[test](${links.wptFyi(diff, '/no/such/test-selftest.html')})`;
+      if (outcome(write(bogus)) !== 1) return 'accepted a link to a test in neither run';
+      return null;
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 }
 
