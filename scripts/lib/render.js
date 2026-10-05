@@ -91,6 +91,11 @@ function allNewSubtests(r) {
   // necessarily new and "no flip" is vacuously true. That shape is the strongest
   // available signal a feature shipped, not churn.
   if (r.kind === 'newly-running') return false;
+  // A whole new FILE is a different shape: there is no before run for its subtests to be
+  // new relative to, its row already reads `(new test)`, and the worksheet treats it as
+  // churn. Counting it here made callers that pick "the first all-new file" pick one of
+  // these, whose row can never carry this marker.
+  if (r.kind === 'added') return false;
   const np = r.subtests.newlyPassing || [];
   // Needs real forward movement to mislabel, and no genuine flip anywhere in it.
   if (!np.length || !np.every((s) => s.added)) return false;
@@ -487,23 +492,31 @@ function jsHorizonLines(h) {
   return L;
 }
 
+/** Only for direct callers with no artifact to name (the selftest); scripts pass `refresh`. */
+const REFRESH_FALLBACK = 'node scripts/wpt-prefs.js --refresh';
+
 /**
  * The lines that stop a missing pref check reading as "nothing is nightly-only".
  *
  * Loud by design. Without searchfox-cli there is no way to tell a shipped feature from a
  * nightly-only one, and the whole diff then reads as shipped — which is the failure this
  * check exists for, so its absence has to be at least as visible as its findings.
+ *
+ * `refresh` is the full command to re-run the check, artifact included, built by the caller
+ * with artifact.cmd(). This module cannot know the artifact path, and a bare
+ * `node scripts/wpt-prefs.js --refresh` fails as soon as tmp/ holds a second comparison.
  */
-function prefCaveat(g) {
+function prefCaveat(g, { refresh = REFRESH_FALLBACK } = {}) {
   if (!g) {
     return ['This artifact predates the pref-gating check, so whether these features are',
-      'nightly-only is UNKNOWN. Re-collect, or: node scripts/wpt-prefs.js --refresh'];
+      `nightly-only is UNKNOWN. Re-collect, or: ${refresh}`];
   }
   if (g.missingTool) {
     return ['!! searchfox-cli IS NOT INSTALLED, so NOTHING below is known to be available to',
       '!! users. WPT force-enables prefs per directory, so a passing test can be a',
       '!! nightly-only feature. Install it (cargo install searchfox-cli) and run',
-      '!! node scripts/wpt-prefs.js --refresh, or treat every feature here as UNVERIFIED.'];
+      `!! ${refresh}`,
+      '!! or treat every feature here as UNVERIFIED.'];
   }
   if (!g.ok) {
     return [`The pref-gating check failed (${g.error}), so nightly-only features are NOT`,
@@ -518,7 +531,7 @@ function prefCaveat(g) {
 /**
  * The pref-gating section: which prefs gate what, and which are nightly-only.
  */
-function prefGatingLines(g) {
+function prefGatingLines(g, { refresh = REFRESH_FALLBACK } = {}) {
   const L = [];
   const p = (s = '') => L.push(s);
   p('## Pref gating (which features a shipped-channel user actually has)');
@@ -533,7 +546,7 @@ function prefGatingLines(g) {
     p('# therefore UNVERIFIED: WPT force-enables prefs per directory, so a passing test does');
     p('# not mean a user has the feature. Install it and re-run:');
     p('#   cargo install searchfox-cli   (or, if you have it, cargo binstall)');
-    p('#   node scripts/wpt-prefs.js --refresh');
+    p(`#   ${refresh}`);
     p('');
     return L;
   }
@@ -551,7 +564,8 @@ function prefGatingLines(g) {
     // A stale resolver is a silent weakness of exactly the kind this check exists to catch.
     p(`# !! searchfox-cli ${g.tool.version} is OUTDATED (latest ${g.tool.latest}). The pref verdicts`);
     p('# !! below came from it. Update and re-run before trusting them:');
-    p('# !!   cargo install searchfox-cli && node scripts/wpt-prefs.js --refresh');
+    p('# !!   cargo install searchfox-cli');
+    p(`# !!   ${refresh}`);
   } else if (g.tool && g.tool.version) {
     p(`# resolved with searchfox-cli ${g.tool.version}`);
   }
@@ -903,7 +917,7 @@ function bugChecklistLines(cl) {
 // report.txt — the ranked view, plus the two sections that ranking would hide
 // ---------------------------------------------------------------------------
 
-function renderReport(report, { top = 40 } = {}) {
+function renderReport(report, { top = 40, refresh } = {}) {
   const L = [];
   const p = (s = '') => L.push(s);
   const { before, after } = report;
@@ -960,8 +974,13 @@ function renderReport(report, { top = 40 } = {}) {
     // /css/css-page/page-name-002-print.html were both lost that way, and both were
     // real fixes that had to be recovered from the inventory by hand. A crash or hang
     // is the most user-visible failure there is; it should not be the least visible row.
-    ['Stopped crashing or hanging (no subtests — crashtests)', (r) => r.kind === 'newly-running' && !hasSubtests(r), byName],
-    ['Started crashing or hanging (no subtests — crashtests)', (r) => r.kind === 'newly-broken' && !hasSubtests(r), byName],
+    //
+    // And uncapped: these sort by NAME, so --top on them cut an arbitrary alphabetical
+    // tail rather than the least important rows. A Chrome 152->153 diff had 72 crash/hang
+    // fixes and lost the last 32 that way, including the draw-element-image suite. One line
+    // per test is cheap, and report.txt pages by section.
+    ['Stopped crashing or hanging (no subtests — crashtests)', (r) => r.kind === 'newly-running' && !hasSubtests(r), byName, { uncapped: true }],
+    ['Started crashing or hanging (no subtests — crashtests)', (r) => r.kind === 'newly-broken' && !hasSubtests(r), byName, { uncapped: true }],
     // Reftests carry no subtests, so these rows are all deltaPass 0 and would
     // otherwise never be printed — despite being real rendering fixes.
     ['Now passing with no subtests (reftests: rendering fixes)', (r) => r.statusDirection === 'fixed', (a, b) => a.test.localeCompare(b.test)],
@@ -970,7 +989,7 @@ function renderReport(report, { top = 40 } = {}) {
     [`Tests only in ${before.spec}`, (r) => r.kind === 'removed', (a, b) => b.before.total - a.before.total],
   ];
 
-  for (const [title, filter, sort] of sections) {
+  for (const [title, filter, sort, { uncapped = false } = {}] of sections) {
     const list = report.tests.filter(filter);
     if (!list.length) continue;
     if (sort) list.sort(sort);
@@ -978,7 +997,7 @@ function renderReport(report, { top = 40 } = {}) {
     // top <= 0 means ALL. slice(0, 0) is [], so treating 0 as a literal cap printed
     // a section with zero rows and a "... and 186 more" line — and since the
     // collector accepts --top, `--top 0` would have written an empty report.txt.
-    const shown = top > 0 ? list.slice(0, top) : list;
+    const shown = top > 0 && !uncapped ? list.slice(0, top) : list;
     for (const r of shown) {
       p(`  ${signed(r.deltaPass).padStart(6)}  ${fmtSide(r.before).padEnd(22)} -> ${fmtSide(r.after).padEnd(22)} ${r.test}`);
     }
@@ -1042,7 +1061,7 @@ function renderReport(report, { top = 40 } = {}) {
   }
 
   for (const line of changelogLines(report.changelog)) p(line);
-  for (const line of prefGatingLines(report.prefGating)) p(line);
+  for (const line of prefGatingLines(report.prefGating, { refresh })) p(line);
 
   if (report.vocabulary && report.vocabulary.length) {
     p('## One feature, several directories (shared newly-passing subtest words)');
@@ -1192,7 +1211,7 @@ function inventoryPartDirs(report, tests, { budget = 25000, gatedDetail = false 
 
 function renderInventory(report, tests, {
   dirsOnly = false, filters = [], navHint = true, part = 1, budget = 25000, all = false,
-  resume = 'node scripts/wpt-inventory.js', gatedDetail = false,
+  resume = 'node scripts/wpt-inventory.js', gatedDetail = false, refresh,
 } = {}) {
   const L = [];
   const p = (s = '') => L.push(s);
@@ -1239,7 +1258,7 @@ function renderInventory(report, tests, {
   // cadence, so reading this listing to the last line still cannot surface a JS
   // feature whose tests postdate the snapshot. Three did on one real comparison.
   for (const line of jsHorizonCaveat(report.jsHorizon)) p(line);
-  for (const line of prefCaveat(report.prefGating)) p(line);
+  for (const line of prefCaveat(report.prefGating, { refresh })) p(line);
   if (!dirsOnly && navHint) {
     p('');
     p(`This is ${groups.length} directories and ${tests.length} files. Navigate it with the flags below,`);

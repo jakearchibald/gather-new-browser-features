@@ -318,6 +318,7 @@ for (const line of renderInventory(report, tests, {
   all: opts.all,
   resume,
   gatedDetail: opts.gatedDetail,
+  refresh: `${artifact.cmd('wpt-prefs.js', art)} --refresh`,
   // The navigation hint is for someone facing the whole listing; once they have
   // narrowed to an area or a filter, repeating it is just noise.
   navHint: !filters.length,

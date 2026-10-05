@@ -83,7 +83,7 @@ async function main() {
 
   const g = report.prefGating;
   if (!g || !g.ok) {
-    for (const line of prefGatingLines(g)) console.log(line);
+    for (const line of prefGatingLines(g, { refresh: `${artifact.cmd('wpt-prefs.js', paths)} --refresh` })) console.log(line);
     console.log(`Run:  ${artifact.cmd('wpt-prefs.js', paths)} --refresh`);
     return 0;
   }
@@ -110,7 +110,7 @@ async function main() {
     return 0;
   }
 
-  for (const line of prefGatingLines(g)) console.log(line);
+  for (const line of prefGatingLines(g, { refresh: `${artifact.cmd('wpt-prefs.js', paths)} --refresh` })) console.log(line);
   console.log(`Gated files by directory:  ${artifact.cmd('wpt-prefs.js', paths)} --gated`);
   return 0;
 }

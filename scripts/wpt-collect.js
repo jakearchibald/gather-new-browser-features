@@ -780,7 +780,9 @@ async function main() {
   const changed = report.tests.filter((r) => r.kind !== 'unchanged');
 
   writeAtomic(path.join(opts.out, 'diff.json'), JSON.stringify(report, null, 2));
-  writeAtomic(path.join(opts.out, 'report.txt'), `${renderReport(report, { top: opts.top }).join('\n')}\n`);
+  writeAtomic(path.join(opts.out, 'report.txt'), `${renderReport(report, {
+    top: opts.top, refresh: `${artifact.cmd('wpt-prefs.js', { dir: opts.out })} --refresh`,
+  }).join('\n')}\n`);
   const checklistText = `${renderChecklist(report, changed, { dir: artifact.rel(opts.out) }).join('\n')}\n`;
   writeAtomic(path.join(opts.out, 'checklist.md'), checklistText);
   // The box list as generated. checklist.md is edited in place by whoever resolves

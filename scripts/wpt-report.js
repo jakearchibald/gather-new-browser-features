@@ -66,7 +66,9 @@ for (let i = 0; i < argv.length; i++) {
 if (opts.section.some((s) => !s)) fail('--section needs a value');
 
 const { paths: art, report } = artifact.load(opts.dir, fail);
-const lines = renderReport(report, { top: opts.top });
+const lines = renderReport(report, {
+  top: opts.top, refresh: `${artifact.cmd('wpt-prefs.js', art)} --refresh`,
+});
 
 // Split into blocks at "## " headings. Everything before the first heading is the
 // preamble — run identity and the revision/platform caveats — and is always shown,
