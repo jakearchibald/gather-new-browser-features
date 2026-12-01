@@ -39,7 +39,7 @@
  *                        (default 4, min 1). Lower it to sweep for smaller features.
  *   --cluster-ratio <r>  how one-sided a cluster must be, 0-1 (default 0.8).
  *   --no-sources    skip prefetching test source. Saves a few minutes, at the cost
- *                   of putting the network back in the middle of step 4.
+ *                   of putting the network back in the middle of the drill-in.
  *   --force         overwrite an existing artifact directory, including any ticked
  *                   verdicts in its checklist.md.
  *

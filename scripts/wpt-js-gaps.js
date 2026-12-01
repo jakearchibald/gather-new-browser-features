@@ -128,7 +128,7 @@ async function main() {
   for (const line of jsHorizonLines(horizon)) console.log(line);
 
   // The sample tests, in full. This is the deep-dive command the SKILL points at for horizon
-  // features, and it is the only place Step 4's "copy the example from a passing test" can be
+  // features, and it is the only place the skill's "copy the example from a passing test" can be
   // satisfied for them — the artifact has no such test, upstream does.
   const up = horizon && horizon.upstreamTests;
   if (up && up.ok) {

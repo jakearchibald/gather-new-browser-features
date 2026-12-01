@@ -58,4 +58,54 @@ function bug(id) {
   return `${BUG}${id}`;
 }
 
-module.exports = { BUG, WPT_FYI, GITHUB, revisionOf, encodeTestPath, wptFyi, source, bug };
+/**
+ * The searchfox repo that holds the version the notes are about: when 162 is on beta,
+ * mozilla-release is still 161 and its pref default answers the wrong question.
+ */
+function prefRepo(report) {
+  const g = report && report.prefGating;
+  const held = g && g.milestones;
+  const target = g && g.targetVersion;
+  if (held && target) {
+    const hit = Object.keys(held).find((repo) => held[repo] === target);
+    if (hit) return hit;
+  }
+  return 'mozilla-beta';
+}
+
+function pref(report, name) {
+  return `https://searchfox.org/${prefRepo(report)}/search?q=${encodeURIComponent(name)}&path=StaticPrefList.yaml`;
+}
+
+/**
+ * Expand short evidence references in a notes draft, so links are generated rather than
+ * transcribed. Two passes wrote their own one-off expander for this; long pinned URLs are
+ * expensive to copy and easy to corrupt.
+ *
+ *   {L:/path/to/test.html}  `test.html`: [wpt.fyi](<pinned to both runs>), [source](<tested revision>)
+ *   {L:/some/dir}           the same for a directory
+ *   {B:123456}              [bug 123456](<bugzilla>)
+ *   {P:some.pref.name}      [`some.pref.name`](<searchfox StaticPrefList.yaml, the target's repo>)
+ *
+ * Fenced code blocks are left alone. `known(path)` says whether a test path or directory
+ * is in either run; unknown ones are errors rather than links to nothing.
+ */
+function expandRefs(text, report, known) {
+  const errors = [];
+  const expandSpan = (s) => s
+    .replace(/\{L:([^}\s]+)\}/g, (_, p) => {
+      if (!known(p)) errors.push(`{L:${p}} names a path in neither run`);
+      const name = p.replace(/\/$/, '').split('/').pop();
+      return `\`${name}\`: [wpt.fyi](${wptFyi(report, p)}), [source](${source(report, p)})`;
+    })
+    .replace(/\{B:(\d+)\}/g, (_, id) => `[bug ${id}](${bug(id)})`)
+    .replace(/\{P:([^}\s]+)\}/g, (_, p) => `[\`${p}\`](${pref(report, p)})`);
+  const out = String(text).split(/(^```[\s\S]*?^```)/m).map((chunk, i) => (i % 2 ? chunk : expandSpan(chunk)));
+  const leftover = out.filter((_, i) => i % 2 === 0).join('').match(/\{[LBP]:[^}]*\}/g) || [];
+  for (const l of leftover) errors.push(`malformed reference ${l}`);
+  return { text: out.join(''), errors };
+}
+
+module.exports = {
+  BUG, WPT_FYI, GITHUB, revisionOf, encodeTestPath, wptFyi, source, bug, pref, prefRepo, expandRefs,
+};

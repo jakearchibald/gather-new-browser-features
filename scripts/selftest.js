@@ -266,7 +266,7 @@ cases.push({
     });
 
     check('152-153: the inventory does not exclude test262', () => {
-      const out = run('wpt-inventory.js', [dir, '--dirs']);
+      const out = run('wpt-inventory.js', [dir, '--dirs', '--all']);
       return out.includes('/third_party/test262') ? null : 'no third_party/test262 directories listed';
     });
 
@@ -1124,7 +1124,7 @@ Temporal
     return null;
   });
 
-  // Step 4 ("copy every snippet from a passing test") is unsatisfiable for a
+  // The skill's examples rule ("copy every snippet from a passing test") is unsatisfiable for a
   // past-the-horizon feature using the artifact alone, which is exactly when syntax gets
   // written from memory. The tests exist upstream; these assert we point at them, and that a
   // truncated lookup is never reported as "no tests upstream".
@@ -1833,7 +1833,7 @@ function outputSizeChecks(dir) {
     ['wpt-subtests.js', ['--grep', '/']],
     ['wpt-grep.js', ['e']],
     ['wpt-grep.js', ['color']],
-    ['wpt-state.js', ['--grep', '/', '--limit', '0']],
+    ['wpt-state.js', ['--grep', '/']],
     ['wpt-fetch-tests.js', ['--area', '/css', '--top', '5', '--head', '0']],
     ['wpt-runs.js', ['--max-count', '40']],
     // --stored is this script's offline form; without it, it fetches.
@@ -1881,7 +1881,7 @@ function outputSizeChecks(dir) {
       ['wpt-inventory.js', ['--verify']],
       ['wpt-subtests.js', ['--grep', '/css/css-color/parsing']],
       ['wpt-subtests.js', ['/no/such/path.html?x=(a|b)']],
-      ['wpt-state.js', ['--grep', '/css', '--limit', '0']],
+      ['wpt-state.js', ['--grep', '/css']],
       ['wpt-grep.js', ['color']],
       ['wpt-fetch-tests.js', ['--area', '/css', '--top', '3', '--head', '10']],
       ['wpt-report.js', []],
@@ -1964,7 +1964,7 @@ function outputSizeChecks(dir) {
     const ST = 'PASS|FAIL|TIMEOUT|NOTRUN|ERROR|CRASH|SKIP|PRECONDITION_FAILED|OK|\\(new\\)|\\?';
     const probes = [
       ['wpt-grep.js', ['color'], /^  [+~=-] \//],
-      ['wpt-state.js', ['--grep', '/css/css-color', '--limit', '0'], /^  \S+ +\d+\/\d+/],
+      ['wpt-state.js', ['--grep', '/css/css-color'], /^  \S+ +\d+\/\d+/],
       ['wpt-subtests.js', ['--grep', '/css/css-color/parsing'],
         new RegExp(`^  (?:${ST}) *(?:-> *(?:${ST}))? +\\S`)],
     ];
@@ -2334,7 +2334,8 @@ function generalChecks(dir) {
       const claim = out.match(/^!! END — all (\d+) (\S+) shown/m);
       if (!claim) continue;
       // The claimed count must match the rows actually emitted.
-      const rows = out.split('\n').filter((l) => /^ {2}\S+ +\d+\/\d+ +->/.test(l)).length;
+      // A test absent from one run renders that side as a bare "-".
+      const rows = out.split('\n').filter((l) => /^ {2}(?:\S+ +\d+\/\d+|-) +->/.test(l)).length;
       if (rows && Number(claim[1]) !== rows) {
         return `${script} claims all ${claim[1]} ${claim[2]} shown but printed ${rows} rows`;
       }
@@ -2543,7 +2544,7 @@ function evidenceChecks(dir) {
       const reopened = fs.readFileSync(path.join(dir, 'checklist.md'), 'utf8')
         .replace(/^\[x\]/gim, '[ ]').replace(/^\(x\)/gim, '( )');
       fs.writeFileSync(path.join(tmp, 'checklist.md'), reopened);
-      const keysOf = (out) => out.split('\n').filter((l) => l.startsWith('/'));
+      const keysOf = (out) => out.split('\n').filter((l) => l.startsWith('/') || l.startsWith('reftests:'));
       const listed = keysOf(run('wpt-resolve.js', [tmp, '--list', '--all'])).sort();
       const first = run('wpt-inventory.js', [tmp]);
       const parts = Number((first.match(/PART 1 OF (\d+)/) || [])[1] || 1);
@@ -2556,6 +2557,43 @@ function evidenceChecks(dir) {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  const render = require(path.join(SCRIPTS, 'lib', 'render.js'));
+  const wpt = require(path.join(SCRIPTS, 'lib', 'wpt.js'));
+  // Box granularity. The worksheet asks each question once: a directory whose moved files
+  // all have their own boxes gets no directory box, and passing reftests (which carry no
+  // messages, so a per-file box only repeats the filename) share one box per directory.
+  check('no directory box only repeats the file boxes inside it', () => {
+    const text = fs.readFileSync(path.join(dir, 'checklist.md'), 'utf8');
+    const fileKeys = render.boxPaths(text).filter((k) => !k.startsWith('bug:') && !k.startsWith('test262-feature:'));
+    const dirBoxes = text.split('\n').map((l) => l.match(/^\[[ x]\]\s+(\/\S*)\s+\(/)).filter(Boolean).map((m) => m[1]);
+    const changed = diff.tests.filter((t) => t.kind !== 'unchanged');
+    for (const d of dirBoxes) {
+      const rows = changed.filter((t) => wpt.dirOf(t.test) === d && !wpt.isChurn(t));
+      if (!rows.length) continue;
+      const covered = rows.every((r) => fileKeys.some((k) => k === r.test
+        || k === `/${wpt.toSourcePath(r.test)}` || r.test.startsWith(`${k}?`)
+        || (k === `reftests:${d}` && r.statusDirection === 'fixed' && !r.before.total && !r.after.total)));
+      if (covered) return `${d} has a directory box though every moved file in it is boxed`;
+    }
+    return null;
+  });
+
+  check('passing reftests in one directory share a box', () => {
+    const text = fs.readFileSync(path.join(dir, 'checklist.md'), 'utf8');
+    const reftestBoxes = new Set(render.boxPaths(text).filter((k) => k.startsWith('reftests:')).map((k) => k.slice(9)));
+    const single = new Map();
+    for (const k of render.boxPaths(text)) {
+      if (!k.startsWith('/')) continue;
+      const r = diff.tests.find((t) => t.test === k);
+      if (!r || !(r.statusDirection === 'fixed' && !r.before.total && !r.after.total)) continue;
+      const d = wpt.dirOf(k);
+      if (reftestBoxes.has(d)) return `${k} has its own box AND sits in ${d}'s reftest box`;
+      single.set(d, (single.get(d) || 0) + 1);
+    }
+    const dup = [...single].find(([, n]) => n > 1);
+    return dup ? `${dup[1]} passing reftests in ${dup[0]} each have their own box` : null;
   });
 
   check('wpt-check-notes.js passes cited notes and fails uncited or invented ones', () => {
@@ -2578,6 +2616,14 @@ function evidenceChecks(dir) {
       if (outcome(write('It works, trust me.')) !== 1) return 'accepted a section with no evidence link';
       const bogus = `[test](${links.wptFyi(diff, '/no/such/test-selftest.html')})`;
       if (outcome(write(bogus)) !== 1) return 'accepted a link to a test in neither run';
+      // A .src.md draft expands to the same pinned links, and refuses an unknown path.
+      const src = path.join(tmp, 'notes.src.md');
+      fs.writeFileSync(src, fs.readFileSync(write(`It works ({L:${moved.test}}, {B:1}).`), 'utf8'));
+      if (outcome(src) !== 0) return 'rejected a .src.md citing a real test with {L:}';
+      const expanded = fs.readFileSync(path.join(tmp, 'notes.md'), 'utf8');
+      if (!expanded.includes(links.wptFyi(diff, moved.test))) return '{L:} did not expand to the pinned wpt.fyi link';
+      fs.writeFileSync(src, '# Notes\n\n## CSS\n\n### A feature\n\nIt works ({L:/no/such/test-selftest.html}).\n');
+      if (outcome(src) !== 1) return 'accepted {L:} naming a path in neither run';
       return null;
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });

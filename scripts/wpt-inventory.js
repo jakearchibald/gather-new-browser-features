@@ -246,11 +246,12 @@ if (opts.verify) {
   console.log('');
   console.log(`  1. ${artifact.cmd('wpt-resolve.js', paths)} --list`);
   console.log('     every box path with no verdict yet — use these EXACTLY as keys');
-  console.log('  2. write {"<box path>": "<verdict>", ...} with the Write tool');
+  console.log('  2. write {"<box path>": "<verdict>", ...} to a JSON file');
   console.log(`  3. ${artifact.cmd('wpt-resolve.js', paths)} <that file>`);
   console.log('');
   console.log('Each verdict is one of:');
   console.log('  written up: <the feature, as it appears in the notes>');
+  console.log('  regression: <what broke>');
   console.log('  explained: same feature as <name the other entry>   <- a target is required');
   console.log('  not a feature: <infrastructure, flake or churn, and why>');
   console.log('');
@@ -287,9 +288,13 @@ if (opts.keys) {
   const open = fs.readFileSync(art.checklist, 'utf8').split('\n')
     .map((l) => l.match(/^(\[ \]|\( \)|\(\?\))\s+(\S+)/))
     .filter(Boolean)
-    // [ ] is a directory box, keyed by the directory itself; ( ) and (?) are file boxes,
-    // which belong to the directory containing them.
-    .filter(([, box, k]) => k.startsWith('/') && dirs.has(box === '[ ]' ? k : dirOf(k)))
+    // [ ] is a directory box, keyed by the directory itself, as is a grouped
+    // `reftests:<dir>` box; other ( ) and (?) boxes are files, which belong to the
+    // directory containing them.
+    .filter(([, box, k]) => {
+      if (k.startsWith('reftests:')) return dirs.has(k.slice('reftests:'.length));
+      return k.startsWith('/') && dirs.has(box === '[ ]' ? k : dirOf(k));
+    })
     .map(([, , k]) => k);
   console.log(`# ${open.length} open worksheet key(s) for the ${dirs.size} directories of part ${index} of ${parts.length}`);
   console.log('# Use them EXACTLY as verdict-file keys, including any ?query.');

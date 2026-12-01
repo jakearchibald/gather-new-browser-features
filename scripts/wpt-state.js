@@ -17,11 +17,11 @@
  *
  * Usage:
  *   node wpt-state.js <artifact-dir> <test-path>
- *   node wpt-state.js <artifact-dir> --grep <substring> [--limit <n>]
+ *   node wpt-state.js <artifact-dir> --grep <substring>
  *
  *   node wpt-state.js tmp/ff-153-vs-154 /css/selectors/media/sound-state.html
  *   node wpt-state.js tmp/ff-153-vs-154 --grep sound-state
- *   node wpt-state.js tmp/ff-153-vs-154 --grep 'Locale/prototype' --limit 0
+ *   node wpt-state.js tmp/ff-153-vs-154 --grep 'Locale/prototype'
  *
  * Options:
  *   --grep <s>    list every test whose path contains <s>, case-insensitive. Use
@@ -34,8 +34,6 @@
  *                 feature up, and it had no answer: 143 text-box-trim tests, 11 still
  *                 failing, and reading all 143 to find them meant reading past a cap
  *                 that hid 10 of the 11.
- *   --limit <n>   ignored, accepted so old command lines still run. Output is bounded
- *                 by pagination, which can say what it has not shown yet.
  *
  * Things with no WPT coverage at all, and so invisible here regardless: rendering
  * fixes with no reftest, "stopped working after several navigations"-style bugs,
@@ -66,15 +64,6 @@ for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   switch (a) {
     case '--grep': opts.grep = argv[++i]; break;
-    // Accepted and ignored. It used to cap the list at 40 before pagination saw it,
-    // which made "!! END — all 40 tests shown." a lie about a 143-match search. Kept
-    // as a no-op rather than removed so an old command line still runs, and says so
-    // rather than silently behaving differently than it used to.
-    case '--limit':
-      num(fail, a, argv[++i]);
-      console.log('note: --limit is ignored. Output is bounded by pagination now — see --part');
-      console.log('      and --all — because a cap could not say what it had dropped.');
-      break;
     case '--only': {
       const raw = String(argv[++i] || '').split(',').map((s) => s.trim()).filter(Boolean);
       if (!raw.length) fail(`--only needs at least one of: ${STATE_CATEGORIES.join(', ')}`);
@@ -153,22 +142,9 @@ if (opts.grep) {
   }
   console.log('');
 
-  // Every matching row, bounded by pagination and nothing else.
-  //
-  // There used to be a `--limit 40` default that sliced the list HERE, before the
-  // paginator saw it — so the paginator reported "!! END — all 40 tests shown." while
-  // 103 of 143 matches had already been dropped upstream, with the notice about them
-  // printed after the END marker and not even marked `!!`. That is a completeness
-  // claim sitting directly above an admission of incompleteness, and it was not
-  // hypothetical: `--grep text-box-trim` had 11 tests still failing, 10 of them past
-  // the cap, so the visible answer to "what is left?" was 1 of 11 — and the six
-  // text-box-trim-line-clamp-* failures, a coherent feature gap worth writing up,
-  // were entirely invisible.
-  //
-  // Pagination already solves the size problem honestly: it says which part this is,
-  // what has not been read, and how to continue. A silent cap cannot. So the cap is
-  // gone rather than reworded, and --limit is accepted only as a deprecated no-op
-  // (below) so an old command line does not fail.
+  // Every matching row, bounded by pagination and nothing else: a cap cannot say what it
+  // dropped. An old `--limit 40` default once hid 10 of the 11 still-failing text-box-trim
+  // tests behind an "all 40 shown" marker.
   const blocks = selected.map((r) => ({
     lines: [`  ${fmtSide(r.before).padEnd(18)} -> ${fmtSide(r.after).padEnd(18)} `
       + `${r.moved ? '(moved)  ' : '         '}${r.test}`],

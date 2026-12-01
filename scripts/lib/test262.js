@@ -213,7 +213,7 @@ function daysBetween(a, b) {
 /**
  * Where a gapped feature's tests live UPSTREAM, and one or two of them in full.
  *
- * This closes the last hole, and it is a hole in the skill's central accuracy rule. Step 4
+ * This closes the last hole, and it is a hole in the skill's central accuracy rule. The examples rule
  * says every code example must be copied from a test that passed — "do not invent API
  * syntax", the single biggest accuracy win. For a past-the-horizon feature that rule is
  * unsatisfiable by construction: there is no test in the artifact, so the one instruction
@@ -325,7 +325,7 @@ async function fetchCoverageHorizon({ beforeRevision, afterRevision }) {
       lagDays: daysBetween(after.date, head.date),
       missing,
       revendored: before.rev === after.rev ? [] : newFeatures(before.features, after.features),
-      // Real upstream tests for the gapped flags, so Step 4's "copy the example from a
+      // Real upstream tests for the gapped flags, so the skill's "copy the example from a
       // passing test" survives the one case where the artifact has no test to copy.
       upstreamTests: missing.length
         ? await fetchUpstreamTests(after.rev, missing.map((f) => f.name))

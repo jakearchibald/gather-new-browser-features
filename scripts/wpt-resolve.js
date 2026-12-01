@@ -43,11 +43,6 @@
  *                 editing this tool exists to replace. Each revision prints old -> new, and
  *                 the new verdict passes the same gate as any other.
  *
- * Write the verdicts file with the Write tool, NOT a shell heredoc. `cat > f <<'EOF'`
- * is arbitrary file creation through the shell: it will never be pre-approved and
- * should not be, so it prompts every time. The Write tool does the same job with no
- * prompt, and tmp/ is already writable.
- *
  * The format is one exact box path to one verdict:
  *
  *   {

@@ -292,7 +292,7 @@ const jsBugUrl = (id) => `https://bugzilla.mozilla.org/show_bug.cgi?id=${id}`;
 /**
  * Where to copy a gapped feature's code example from.
  *
- * Step 4's rule — every snippet traces to a passing test — is unsatisfiable for a
+ * The skill's rule — every snippet traces to a passing test — is unsatisfiable for a
  * past-the-horizon feature using the artifact alone, and that is precisely when a snippet
  * gets written from memory with the same implied authority as one copied from source. The
  * tests exist upstream, so point at them by path and offer the sample the collector fetched.
@@ -1363,94 +1363,141 @@ function grepFragment(testPath) {
   return seg;
 }
 
+/** A reftest that now passes: a status flip at 0/0, which has no messages to read. */
+function isReftestFix(r) {
+  return r.before && r.after && !r.before.total && !r.after.total && r.statusDirection === 'fixed';
+}
+
+/**
+ * The pref marker for a set of files, so a box carries it even when its directory has
+ * no box of its own. Same text as the directory marker.
+ */
+function filesMarker(gating, rows) {
+  if (!gating || !gating.ok || !gating.gatedTests) return '';
+  const want = new Set(rows.map((r) => r.test));
+  const hits = gating.gatedTests.filter((g) => want.has(g.test));
+  const infos = [...new Set(hits.flatMap((h) => h.prefs))].map((n) => gating.prefs[n]).filter(Boolean);
+  if (!infos.length) return '';
+  const order = ['nightly-only', 'off-by-default', 'channel-dependent', 'unclear', 'unknown-pref'];
+  infos.sort((x, y) => order.indexOf(x.verdict) - order.indexOf(y.verdict));
+  const of = want.size > 1 ? `, ${hits.length} of ${want.size} files` : '';
+  return `  [${VERDICT_LABEL[infos[0].verdict]}: ${infos[0].pref}${infos.length > 1 ? ` +${infos.length - 1}` : ''}${of}]`;
+}
+
+/** Key for a directory's grouped reftest box. Prefixed so it never collides with the directory box. */
+const REFTESTS = 'reftests:';
+
 function renderChecklist(report, tests, { dir = '' } = {}) {
   // The worksheet is read long after it is written, by which time tmp/ may hold more
   // than one comparison — so the commands it suggests name their artifact.
   const at = dir ? ` ${dir}` : '';
   const L = [];
   const p = (s = '') => L.push(s);
+  const gating = report.prefGating;
   const groups = groupByDir(tests);
   const churnOnly = groups.filter((g) => g.churn === g.rows.length);
-  const needsVerdict = groups.filter((g) => g.churn !== g.rows.length);
+
+  // Boxed set = every *done* file (the strongest feature signal, independent of delta
+  // size) plus every file whose loaded evidence cannot name its own feature. *done*
+  // alone was not enough: getAnimations.html went 29/34 -> 33/34 for `{ pseudoElement }`
+  // and is not *done* because ::part() still fails.
+  const boxedRows = tests.filter(hasFileBox);
+  const boxedSet = new Set(boxedRows.map((r) => r.test));
+
+  // A directory box asks about the files nothing else asks about. When every moved
+  // file in it already has its own box, the directory box only repeats those questions.
+  //
+  // Pref-gated boxes are deliberately NOT pre-resolved, though it was tried: the
+  // pref->directory match is a lead, and on the 161->162 pass readers correctly overturned
+  // it for position-visibility, background-clip: border-area and shape() in clip-path,
+  // all shipped features sitting under a nightly-only marker.
+  const coveredDirs = [];
+  const needsVerdict = [];
+  for (const g of groups) {
+    if (g.churn === g.rows.length) continue;
+    if (g.rows.filter((r) => !isChurn(r)).every((r) => boxedSet.has(r.test))) coveredDirs.push(g);
+    else needsVerdict.push(g);
+  }
 
   p(`# Coverage checklist: ${report.before.spec} -> ${report.after.spec}`);
   p('');
   const jsGaps = jsGapBoxes(report.jsHorizon);
-  p(`${needsVerdict.length} directories need a verdict. ${churnOnly.length} are pre-resolved`);
-  p('as test-suite churn (added/removed tests only — different WPT revisions).');
+  p(`${needsVerdict.length} directories need a verdict. ${churnOnly.length} are pre-resolved as test-suite`);
+  p(`churn, and ${coveredDirs.length} have no directory box because every moved file in them has`);
+  p('its own box below.');
   if (jsGaps.length) {
     p(`${jsGaps.length} JavaScript feature(s) have no test here at all and are boxed at the end.`);
   }
-  const pg = report.prefGating;
-  if (pg && pg.ok && (pg.gatedTests || []).length) {
-    p(`${pg.gatedTests.length} file(s) are gated by a pref beta/release users do not have; their`);
-    p('directories are marked. Discount those unless you were asked to include them.');
-  } else if (pg && (pg.missingTool || !pg.ok)) {
+  if (gating && gating.ok && (gating.gatedTests || []).length) {
+    p(`${gating.gatedTests.length} file(s) match a pref beta/release users may not have; their directories`);
+    p('are marked. The match is a lead: confirm the tests are about that pref before discounting.');
+  } else if (gating && (gating.missingTool || !gating.ok)) {
     p('!! Pref gating was NOT checked, so nothing here is known to be available to users.');
   }
   p('');
-  p('Work top to bottom. Replace EVERY box with an x and append " — <verdict>",');
-  p('where the verdict is one of:');
-  p('  [x] /some/dir  — written up: <the feature, as it appears in the notes>');
-  p('  [x] /some/dir  — explained: same feature as <name the other entry>');
-  p('  [x] /some/dir  — not a feature: <infrastructure, flake or churn, and why>');
-  p('');
-  p('wpt-inventory.js --verify enforces all three shapes, so a box ticked with no');
-  p('verdict, or "explained" with nothing named after it, fails the gate exactly as');
-  p('an unticked box does. "explained" without a target is not an explanation — it');
-  p('reads as one while saying only that the line has been set aside.');
-  p('Do not leave a line unticked, and do not stop at the interesting-looking ones.');
-  p('A 5-file all-done directory was skipped that way once.');
+  p('Resolve every open box with wpt-resolve.js. A verdict is one of:');
+  p('  written up: <the feature, as it appears in the notes>');
+  p('  regression: <what broke>');
+  p('  explained: same feature as <another box path or written-up text>');
+  p('  not a feature: <churn, flake, infrastructure or nightly-only (pref), and why>');
   p('');
   for (const g of needsVerdict) {
-    const marker = dirMarker(report.prefGating, g.dir.replace(/^\//, ''));
+    const marker = dirMarker(gating, g.dir.replace(/^\//, ''));
     p(`[ ] ${g.dir}  (${g.rows.length}f, ${signed(g.deltaPass)}, ${dirBits(g)})${marker ? `  ${marker.text}` : ''}`);
-    if (marker) {
-      p(`      ${marker.verdict === 'nightly-only'
-        ? 'NIGHTLY-ONLY — not available to beta/release users. The right verdict is normally'
-        : `${marker.label} — WPT forced the pref on, so passing does not mean a user has it.`}`);
-      p(`      "not a feature: ${marker.verdict === 'nightly-only' ? 'nightly-only' : marker.verdict} (${marker.prefs[0]})" unless you were asked to include these.`);
-    }
   }
   p('');
   p(`--- pre-resolved as churn (${churnOnly.length}), no verdict needed ---`);
   for (const g of churnOnly) p(`[x] ${g.dir}  (${g.rows.length}f, churn)`);
 
-  // Boxed set = every *done* file (the strongest feature signal, and independent
-  // of delta size) plus every file whose loaded evidence cannot name its own
-  // feature. *done* alone was not enough: getAnimations.html went 29/34 -> 33/34
-  // for `{ pseudoElement }` and is not *done* because ::part() still fails, so a
-  // done-only worksheet gave it no box and it became an unexplained "+1".
-  const boxed = tests
-    .filter(hasFileBox)
-    .sort((a, b) => a.test.localeCompare(b.test));
+  const sorted = boxedRows.slice().sort((a, b) => a.test.localeCompare(b.test));
   // One box per source file, not per generated variant.
-  const families = collapseVariants(boxed);
-  const collapsed = boxed.length - families.length;
+  const allFamilies = collapseVariants(sorted);
+  // Reftests carry no messages, so one box per file only repeats the filename. Two or
+  // more passing reftest families in one directory share a box that lists them all.
+  const reftestDirs = new Map();
+  for (const f of allFamilies) {
+    if (!f.every(isReftestFix)) continue;
+    const d = dirOf(f[0].test);
+    if (!reftestDirs.has(d)) reftestDirs.set(d, []);
+    reftestDirs.get(d).push(f);
+  }
+  for (const [d, fams] of reftestDirs) if (fams.length < 2) reftestDirs.delete(d);
+  const grouped = new Set([...reftestDirs.values()].flat());
+  const families = allFamilies.filter((f) => !grouped.has(f));
+  const collapsed = boxedRows.length - allFamilies.length;
   const partial = families.filter((f) => !f.every(completed)).length;
   const opaque = families.filter((f) => f.every(opaquelyNamed)).length;
+
+  if (reftestDirs.size) {
+    p('');
+    p(`## Reftest checklist (${reftestDirs.size})`);
+    p('');
+    p('Reftests that now pass, one box per directory. They have no subtests or messages;');
+    p('say what the directory covers, and name any file that is a different feature.');
+    p('');
+    for (const [d, fams] of [...reftestDirs].sort(([a], [b]) => a.localeCompare(b))) {
+      p(`( ) ${REFTESTS}${d}   [${fams.length} reftests now pass]${filesMarker(gating, fams.flat())}`);
+      for (const f of fams) {
+        const names = [...new Set(f.map((r) => r.test.slice(d.length + 1)))];
+        p(`      ${names.join(' ')}`);
+      }
+    }
+  }
 
   if (families.length) {
     p('');
     p(`## File checklist (${families.length})`);
     p('');
-    p('Every file that reached 100% — "last failures cleared" — plus every file');
-    p(`whose evidence cannot name its own feature (${partial} of these have not finished).`);
-    p('A small delta here means "small because it was nearly finished", NOT "small');
-    p('because it does not matter", and a file short of 100% can still be a shipped');
-    p('feature with one edge case outstanding. Ticking a directory above does NOT');
-    p('tick these: name the feature each covers, or say why it is not one.');
+    p('Every file whose last failures cleared, plus every forward-moving file whose');
+    p(`evidence cannot name its own feature (${partial} of these have not finished).`);
+    p('Small deltas count: a file can be nearly finished, and one short of 100% can be a');
+    p('shipped feature with one edge case left. A directory verdict does not cover these.');
     p('');
-    p(`A "(?)" box (${opaque}) marks a file whose evidence names nothing — positional`);
-    p('subtest names and messages like "assert_true: expected true got false".');
-    p('Measured from the loaded subtest names, not guessed from the path. For those');
-    p(`only, read the source:  node scripts/wpt-fetch-tests.js${at} --grep <fragment> --head 0`);
+    p(`"(?)" (${opaque}) marks positional names and messages that name nothing; read the`);
+    p(`source:  node scripts/wpt-fetch-tests.js${at} --grep <fragment> --head 0`);
     if (collapsed) {
-      p('');
-      p(`${collapsed} generated variant(s) are folded into the box for their source file:`);
-      p('a ?class= or ?include= parameter picks which slice runs, not which feature the');
-      p('file covers, so they are one question. The folded variants are listed under');
-      p('each box — ONE verdict covers the family.');
+      p(`${collapsed} generated variant(s) are folded into their source file's box; one verdict`);
+      p('covers the family. Variants that moved differently keep separate boxes.');
     }
     p('');
     for (const family of families) {
@@ -1483,7 +1530,7 @@ function renderChecklist(report, tests, { dir = '' } = {}) {
         // metacharacters at all, and since variants now fold into families, the stem
         // identifies this box uniquely within the diff.
         const fragment = grepFragment(r.test);
-        p(`${box} ${r.test}${needsQuoting(r.test) ? `   [reach it with: --grep ${fragment}]` : ''}`);
+        p(`${box} ${r.test}${needsQuoting(r.test) ? `   [reach it with: --grep ${fragment}]` : ''}${filesMarker(gating, family)}`);
         p(`      ${fmtSide(r.before)} -> ${fmtSide(r.after)}  (${signed(r.deltaPass)})  ${mark}`);
       } else {
         const delta = family.reduce((a, r) => a + r.deltaPass, 0);
@@ -1499,7 +1546,7 @@ function renderChecklist(report, tests, { dir = '' } = {}) {
         if (delta) bits.push(`${signed(delta)} subtests total`);
         if (doneCount === family.length) bits.push('*done*');
         else if (doneCount) bits.push(`${doneCount} *done*`);
-        p(`${box} ${base}   [${family.length} variants]`);
+        p(`${box} ${base}   [${family.length} variants]${filesMarker(gating, family)}`);
         p(`      ${bits.join(', ')}`);
         p(`      read all ${family.length}:  node scripts/wpt-subtests.js${at} --grep ${grepFragment(base)}`);
         // Listed, never summarised away: a folded variant the reader cannot see is a

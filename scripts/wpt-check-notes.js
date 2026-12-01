@@ -20,9 +20,19 @@
  * path, and every such `bug:` box by a link to that bug.
  *
  * Usage:
- *   node wpt-check-notes.js <notes.md> [artifact-dir]
+ *   node wpt-check-notes.js <notes.src.md | notes.md> [artifact-dir]
  *
- *   node wpt-check-notes.js release-notes/firefox-157.md
+ *   node wpt-check-notes.js release-notes/firefox-157.src.md
+ *
+ * Write the draft as `<name>.src.md` using short references, and this expands it to
+ * `<name>.md` and checks the result. Links are generated from the artifact, never typed:
+ *
+ *   {L:/path/to/test.html}  `test.html`: [wpt.fyi](pinned to both runs), [source](tested revision)
+ *   {L:/some/dir}           the same for a directory
+ *   {B:123456}              [bug 123456](bugzilla)
+ *   {P:some.pref.name}      [`some.pref.name`](searchfox StaticPrefList.yaml, the target's repo)
+ *
+ * A `{L:…}` naming a path in neither run is an error. A plain `.md` is checked as is.
  *
  * Errors (exit 1):
  *   - a feature section with no evidence link. A leaf section at ### or deeper, or a
@@ -44,6 +54,7 @@ const { usage, unknownOption } = require('./lib/cli.js');
 const artifact = require('./lib/artifact.js');
 const { readState } = require('./lib/summary.js');
 const { toSourcePath } = require('./lib/wpt.js');
+const { expandRefs } = require('./lib/links.js');
 
 const fail = (msg) => usage(__filename, msg);
 
@@ -63,6 +74,29 @@ const { paths, report } = artifact.load(dirArg, fail);
 const { before, after } = readState(paths.state);
 const tests = new Set([...before.keys(), ...after.keys()]);
 const sourcePaths = new Set([...tests].map(toSourcePath));
+
+// ---- expand a .src.md draft ----
+
+if (/\.src\.md$/i.test(notesPath)) {
+  const known = (p) => {
+    const base = p.replace(/\/$/, '');
+    return tests.has(p) || [...tests].some((t) => t.startsWith(`${base}/`));
+  };
+  const { text: expanded, errors: refErrors } = expandRefs(fs.readFileSync(notesPath, 'utf8'), report, known);
+  if (refErrors.length) {
+    console.log(`# Expanding ${notesPath}`);
+    console.log('');
+    console.log(`--- reference errors (${refErrors.length}) ---`);
+    for (const e of refErrors) console.log(`  ${e}`);
+    console.log('');
+    console.log('NOTES NOT READY — fix the references above; nothing was written.');
+    process.exit(1);
+  }
+  const outPath = notesPath.replace(/\.src\.md$/i, '.md');
+  fs.writeFileSync(outPath, expanded);
+  console.log(`# Expanded ${notesPath} -> ${outPath}`);
+  notesPath = outPath;
+}
 
 // ---- markdown ----
 
@@ -192,8 +226,10 @@ if (fs.existsSync(paths.checklist)) {
       const id = (line.match(/\bbug (\d+)/) || [])[1];
       if (id && !cited.bugs.has(id)) errors.push(`${box} is "${m[2]}" on the worksheet but the notes never link bug ${id}`);
     } else {
-      const src = toSourcePath(box);
-      const hit = cited.tests.some((p) => under(p, box))
+      // A grouped reftest box is keyed `reftests:<dir>`; any link under the directory cites it.
+      const path = box.replace(/^reftests:/, '');
+      const src = toSourcePath(path);
+      const hit = cited.tests.some((p) => under(p, path))
         || cited.sources.some((p) => p === src || p.startsWith(`${src}/`));
       if (!hit) errors.push(`${box} is "${m[2]}" on the worksheet but no link in the notes points at or under it`);
     }
@@ -216,7 +252,7 @@ show('warnings', warnings);
 console.log('');
 if (errors.length) {
   console.log(`NOTES NOT READY — ${errors.length} error(s). Every finding needs a link to its evidence:`);
-  console.log('  the wpt.fyi and source lines from wpt-subtests.js, and the bug URL from wpt-bugs.js.');
+  console.log('  in a .src.md draft, {L:/test/path}, {B:bug-id} and {P:pref.name} generate them.');
   process.exit(1);
 }
 console.log(`NOTES PASSED${warnings.length ? ` with ${warnings.length} warning(s)` : ''}.`);
